@@ -9,6 +9,16 @@
 
 extern char **environ;
 
+// persona 私有 API：iOS SDK 不声明，但越狱/平台 App 可用。
+// 抄自 Reynard 的用法（它的 Shared/Utils.m 也是直接调，靠 private header）。
+#define POSIX_SPAWN_PERSONA_FLAGS_OVERRIDE 1
+extern int posix_spawnattr_set_persona_np(const posix_spawnattr_t * __restrict,
+                                          uid_t, uint32_t);
+extern int posix_spawnattr_set_persona_uid_np(const posix_spawnattr_t * __restrict,
+                                              uid_t);
+extern int posix_spawnattr_set_persona_gid_np(const posix_spawnattr_t * __restrict,
+                                              gid_t);
+
 /// 以 root 身份 spawn 子进程（persona 私有 API）。
 ///
 /// 为什么需要 root：ptrace_jit helper 里有 `if (getuid() != 0) return 1;`，
@@ -147,7 +157,7 @@ typedef const char *(*DSHVersionFn)(void);
         NSNumber *pidNum = note.userInfo[@"pid"];
         NSString *type = note.userInfo[@"processType"];
         NSLog(@"[gecko] 子进程启动 pid=%@ type=%@", pidNum, type);
-        if (pidNum != nil) [self enableJITForChildPID:pidNum.int32Value];
+        if (pidNum != nil) [self enableJITForChildPID:pidNum.intValue];
     }];
 }
 
