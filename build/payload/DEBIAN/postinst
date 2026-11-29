@@ -123,6 +123,40 @@ if [ -d "$APP" ]; then
     else
         echo "  ⚠ 无 ldid，App 无法执行外部进程（需手动补签）"
     fi
+
+    # 内嵌 Gecko 渲染层的每个 Mach-O 都要单独签，
+    # 否则 dlopen（framework）和扩展启动（appex）会被系统拒绝。
+    if command -v ldid >/dev/null 2>&1 && [ -d "$APP/Frameworks" ]; then
+        APP_ENT="$APP/entitlements.plist"
+        [ -f "$APP_ENT" ] || APP_ENT="$D/entitlements.plist"
+        for bin in \
+            "$APP/Frameworks/GeckoShell.framework/GeckoShell" \
+            "$APP/Frameworks/GeckoView.framework/GeckoView" ; do
+            if [ -f "$bin" ]; then
+                ldid -S"$APP_ENT" "$bin" 2>/dev/null \
+                    && echo "  已伪签 $(basename "$bin")" || true
+            fi
+        done
+        APPEX="$APP/PlugIns/Reynard Helper.appex/Reynard Helper"
+        if [ -f "$APPEX" ]; then
+            if [ -f "$D/gecko-appex.entitlements" ]; then
+                ldid -S"$D/gecko-appex.entitlements" "$APPEX" 2>/dev/null \
+                    && echo "  已伪签 Reynard Helper.appex" || true
+            else
+                ldid -S"$APP_ENT" "$APPEX" 2>/dev/null || true
+            fi
+        fi
+        # JIT helper：以 root 附着到 Gecko 引擎进程开 JIT
+        if [ -f "$APP/jb_ptrace_jit" ]; then
+            chmod 755 "$APP/jb_ptrace_jit" 2>/dev/null || true
+            if [ -f "$D/gecko-jit.entitlements" ]; then
+                ldid -S"$D/gecko-jit.entitlements" "$APP/jb_ptrace_jit" 2>/dev/null \
+                    && echo "  已伪签 jb_ptrace_jit" || true
+            else
+                ldid -S "$APP/jb_ptrace_jit" 2>/dev/null || true
+            fi
+        fi
+    fi
     chown -R 501:501 "$APP" 2>/dev/null || true
     command -v uicache >/dev/null 2>&1 && uicache -p "$APP" 2>/dev/null || true
 fi

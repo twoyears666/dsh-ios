@@ -27,6 +27,7 @@
 #import "DSHShell.h"
 #import "DSHProc.h"
 #import "DSHJIT.h"
+#import "DSHGecko.h"
 
 static NSString *const kInstall  = @"/var/jb/usr/lib/dsh";
 static NSString *const kDataRoot = @"/var/mobile/Media/deepseek-harness";
@@ -266,10 +267,13 @@ static NSInteger DSHProbeStatus(void) {
     DSHLog(@"探测 #%ld → HTTP %ld", (long)self.tries, (long)code);
     if (code >= 200 && code < 400) {
         // 渲染路径优先级：
-        //   1) gecko-shell（我们 fork 的 Gecko 框架，gsh:// scheme）
-        //   2) Reynard（原版 Gecko 浏览器，reynard:// scheme）
-        //   3) SFSafariViewController（系统 Safari 兜底）
+        //   1) 内嵌 Gecko（GeckoShell.framework + Reynard Helper.appex）
+        //      —— 这是目标形态：一个 App，Gecko 作为 framework 在里面
+        //   2) gecko-shell 独立 App（gsh:// scheme）
+        //   3) Reynard 原版（reynard:// scheme）
+        //   4) SFSafariViewController（系统 Safari 兜底）
         // WKWebView 在本设备不可用（手签 App 起不了 WebContent XPC）。
+        if ([self presentEmbeddedGecko]) return;
         if ([self openInGeckoShell]) return;
         if ([self openInReynard]) return;
         DSHLog(@"内核就绪，present SFSafariViewController");
@@ -285,6 +289,31 @@ static NSInteger DSHProbeStatus(void) {
         @"正在启动内核…（HTTP %ld，%ld 秒）", (long)code, (long)self.tries];
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{ [self poll]; });
+}
+
+/// 用内嵌的 Gecko 渲染页面（目标形态）。
+///
+/// GeckoShell.framework 提供 [GSHShell makeViewControllerWithURL:]，
+/// 内部创建 GeckoSession 并把 engineView 铺满全屏。
+/// framework 或 GeckoView 缺失时返回 NO，由后续路径兜底。
+- (BOOL)presentEmbeddedGecko {
+    if (![DSHGecko available]) {
+        DSHLog(@"内嵌 Gecko 不可用，走后续渲染路径");
+        return NO;
+    }
+    NSString *page = [NSString stringWithFormat:
+        @"http://127.0.0.1:%@/?token=%@", kPort, kWebToken];
+    UIViewController *vc = [DSHGecko makeViewControllerWithURL:page];
+    if (vc == nil) {
+        DSHLog(@"Gecko 视图控制器创建失败");
+        return NO;
+    }
+    DSHLog(@"用内嵌 Gecko 渲染: %@（引擎 %@）", page, [DSHGecko geckoVersion] ?: @"?");
+    vc.modalPresentationStyle = UIModalPresentationFullScreen;
+    [self presentViewController:vc animated:NO completion:^{
+        [self.spinner stopAnimating];
+    }];
+    return YES;
 }
 
 /// 用 gecko-shell 打开页面。

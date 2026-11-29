@@ -82,6 +82,7 @@ SOURCES=(
     "$SRC/DSHShell.m"
     "$SRC/DSHProc.m"
     "$SRC/DSHJIT.m"
+    "$SRC/DSHGecko.m"
 )
 
 for f in "${SOURCES[@]}"; do
@@ -132,12 +133,78 @@ else
     warn "无图标源（$ICONS），App 会显示默认图标"
 fi
 
+# ---------------------------------------------------------------- Gecko 嵌入
+#
+# 把 gecko-shell 产出的 Gecko 渲染层（framework + 引擎扩展）嵌进 App，
+# 让 dsh 自己就能渲染 Web UI —— 不需要另装一个 TrollStore App 再用
+# URL scheme 通信。这是「一个越狱 App 里看 UI」的目标形态。
+#
+# 嵌入包由 gecko-shell 的 CI 发布在它的 release（tag: embed-kit），
+# 由上层 CI 下载后通过 GSH_EMBED_DIR 传进来。
+GSRC="$SRC/../gecko-src"
+EMBED="${GSH_EMBED_DIR:-}"
+GECKO_EMBEDDED=false
+
+if [ -n "$EMBED" ] && [ -d "$EMBED/Frameworks/GeckoView.framework" ]; then
+    log "嵌入 Gecko 渲染层"
+    mkdir -p "$APP/Frameworks" "$APP/PlugIns"
+
+    cp -R "$EMBED/Frameworks/GeckoView.framework" "$APP/Frameworks/" \
+        && log "  ✓ GeckoView.framework"
+
+    if [ -d "$EMBED/PlugIns/Reynard Helper.appex" ]; then
+        cp -R "$EMBED/PlugIns/Reynard Helper.appex" "$APP/PlugIns/" \
+            && log "  ✓ Reynard Helper.appex（Gecko 引擎进程）"
+    else
+        warn "  嵌入包里没有 Reynard Helper.appex，引擎进程会缺失"
+    fi
+
+    # GeckoShell.framework：我们的 Swift 封装层，现场编译
+    if sh "$(dirname "$0")/scripts/build-gecko-shell-framework.sh" \
+            "$EMBED" "$APP/Frameworks"; then
+        log "  ✓ GeckoShell.framework"
+    else
+        warn "  GeckoShell.framework 编译失败，将走 Safari 兜底"
+    fi
+
+    # ptrace JIT helper：以 root 附着到 Gecko 引擎进程，给它开 JIT
+    if [ -f "$GSRC/ptrace_jit.c" ]; then
+        clang -arch arm64 -isysroot "$SDK_PATH" \
+              -miphoneos-version-min="$MIN_IOS" -O2 \
+              "$GSRC/ptrace_jit.c" -o "$APP/jb_ptrace_jit" \
+            && chmod 755 "$APP/jb_ptrace_jit" \
+            && log "  ✓ jb_ptrace_jit（JIT helper）" \
+            || warn "  jb_ptrace_jit 编译失败，Gecko 会退回解释器模式"
+    fi
+
+    GECKO_EMBEDDED=true
+else
+    log "  （没有 Gecko 嵌入包，跳过 —— 渲染走 Safari 兜底）"
+fi
+
 # ---------------------------------------------------------------- 伪签
 log "伪签（ldid）"
 if command -v ldid >/dev/null 2>&1; then
     ldid -S"$SRC/entitlements.plist" "$APP/DSH" \
-        && log "  ✅ ldid 伪签完成" \
+        && log "  ✅ ldid 伪签完成（主程序）" \
         || log "  ⚠ ldid 失败（postinst 会在设备上补签）"
+
+    if [ "$GECKO_EMBEDDED" = true ]; then
+        # 嵌入的每个 Mach-O 都要单独签，否则 dlopen / 扩展启动会被拒
+        for item in \
+            "$APP/Frameworks/GeckoShell.framework/GeckoShell:$SRC/entitlements.plist" \
+            "$APP/Frameworks/GeckoView.framework/GeckoView:$SRC/entitlements.plist" \
+            "$APP/PlugIns/Reynard Helper.appex/Reynard Helper:$GSRC/appex.entitlements" \
+            "$APP/jb_ptrace_jit:$GSRC/jit_helper.entitlements" ; do
+            bin="${item%%:*}"
+            ent="${item##*:}"
+            if [ -f "$bin" ]; then
+                ldid -S"$ent" "$bin" \
+                    && log "  ✅ $(basename "$bin")" \
+                    || warn "  ldid 失败: $bin"
+            fi
+        done
+    fi
 else
     log "  ⚠ 无 ldid（macOS 上可 brew install ldid；设备上由 postinst 补签）"
 fi

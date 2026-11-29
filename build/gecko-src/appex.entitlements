@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Gecko 引擎进程（Reynard Helper.appex）的 entitlements。
+	     抄自 Reynard 的 Reynard-Helper.private.entitlements，
+	     只改了 application-identifier。
+
+	     这两个 kernel 权限是 Gecko 能跑起来的前提：
+	       extended-virtual-addressing —— SpiderMonkey 的 JIT 需要 >4GB 虚拟地址空间
+	       increased-memory-limit      —— 引擎进程常驻几百 MB，不突破 jetsam 会被杀 -->
+	<key>application-identifier</key>
+	<string>com.twoyears.dsh.geckohelper</string>
+	<key>get-task-allow</key>
+	<true/>
+	<key>com.apple.developer.kernel.extended-virtual-addressing</key>
+	<true/>
+	<key>com.apple.developer.kernel.increased-memory-limit</key>
+	<true/>
+	<key>platform-application</key>
+	<true/>
+	<key>com.apple.private.security.no-sandbox</key>
+	<true/>
+	<key>com.apple.private.security.container-required</key>
+	<false/>
+</dict>
+</plist>

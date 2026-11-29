@@ -72,11 +72,29 @@ jobs:
       - name: 安装 ldid
         run: brew install ldid || echo "(ldid 安装失败，postinst 会补签)"
 
+      # Gecko 渲染层由 gecko-shell 仓库的 CI 产出，发布在它的 release（tag: embed-kit）。
+      # 拿不到就跳过 —— dsh 会降级到 Safari 兜底，不会因为渲染器缺失而构建失败。
+      - name: 下载 Gecko 嵌入包
+        run: |
+          mkdir -p build/embed
+          URL="https://github.com/twoyears666/gecko-shell/releases/download/embed-kit/embed-kit.zip"
+          if curl -sSL --retry 3 --fail -o /tmp/embed-kit.zip "$URL"; then
+            unzip -q -o /tmp/embed-kit.zip -d build/embed
+            echo "=== 嵌入包内容 ==="
+            find build/embed -maxdepth 3 | head -30
+            cat build/embed/embed-kit/GIT_SHA 2>/dev/null || true
+          else
+            echo "⚠ 没有可用的 Gecko 嵌入包（gecko-shell 还没产出），跳过内嵌"
+            rm -rf build/embed/embed-kit
+          fi
+
       - name: 编译 DSH.app
         env:
           DSH_PKGVER: ${{ needs.version.outputs.pkgver }}
           # CFBundleVersion 只允许数字和点
           DSH_BUILD: ${{ github.run_number }}
+          # 有嵌入包就内嵌 Gecko；没有则为空，build-app.sh 会跳过
+          GSH_EMBED_DIR: build/embed/embed-kit
         run: |
           chmod +x build/build-app.sh
           bash build/build-app.sh build/app
