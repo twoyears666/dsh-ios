@@ -265,8 +265,12 @@ static NSInteger DSHProbeStatus(void) {
     NSInteger code = DSHProbeStatus();
     DSHLog(@"探测 #%ld → HTTP %ld", (long)self.tries, (long)code);
     if (code >= 200 && code < 400) {
-        // 优先用 Reynard（Gecko 内核，全屏无顶栏）—— 用户实测它能加载 dsh 页面。
-        // 没装才退回 SFSafariViewController。
+        // 渲染路径优先级：
+        //   1) gecko-shell（我们 fork 的 Gecko 框架，gsh:// scheme）
+        //   2) Reynard（原版 Gecko 浏览器，reynard:// scheme）
+        //   3) SFSafariViewController（系统 Safari 兜底）
+        // WKWebView 在本设备不可用（手签 App 起不了 WebContent XPC）。
+        if ([self openInGeckoShell]) return;
         if ([self openInReynard]) return;
         DSHLog(@"内核就绪，present SFSafariViewController");
         [self presentSafari];
@@ -281,6 +285,31 @@ static NSInteger DSHProbeStatus(void) {
         @"正在启动内核…（HTTP %ld，%ld 秒）", (long)code, (long)self.tries];
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{ [self poll]; });
+}
+
+/// 用 gecko-shell 打开页面。
+///
+/// gecko-shell 是我们 fork Reynard 改的纯 Gecko 渲染框架，
+/// 注册了 gsh:// scheme。它不碰内核，只负责渲染 URL 并全屏。
+/// 内核由本 App 起（见 startKernel），起来后把带 token 的 URL 交给它。
+- (BOOL)openInGeckoShell {
+    NSString *page = [NSString stringWithFormat:
+        @"http://127.0.0.1:%@/?token=%@", kPort, kWebToken];
+    NSURL *url = [NSURL URLWithString:
+        [NSString stringWithFormat:@"gsh://open?url=%@",
+            [page stringByAddingPercentEncodingWithAllowedCharacters:
+                [NSCharacterSet URLQueryAllowedCharacterSet]]]];
+
+    UIApplication *app = [UIApplication sharedApplication];
+    if (![app canOpenURL:url]) {
+        DSHLog(@"gecko-shell 未安装（canOpenURL=NO）");
+        return NO;
+    }
+    DSHLog(@"唤起 gecko-shell: %@", url.absoluteString);
+    [app openURL:url options:@{} completionHandler:^(BOOL ok) {
+        DSHLog(@"gecko-shell openURL 结果: %@", ok ? @"成功" : @"失败");
+    }];
+    return YES;
 }
 
 /// 用 Reynard（Gecko 内核浏览器）打开页面。
