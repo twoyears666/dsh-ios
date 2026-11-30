@@ -122,6 +122,26 @@ for (const file of jsFiles) {
   changed += count;
 }
 
+// 读内核版本，注入给 dshDesktop.app.getVersion()
+function readKernelVersion(distDir) {
+  // 真实布局：
+  //   <dsh>/node_modules/@deepseek-ai/dsh-web-frontend/dist
+  //   <dsh>/VERSION
+  // 从 dist 往上数 4 层才是 <dsh>。
+  const candidates = [
+    path.join(distDir, '..', '..', '..', '..', 'VERSION'),
+    path.join(distDir, '..', '..', '..', 'VERSION'),
+    path.join(distDir, '..', '..', 'VERSION'),
+  ];
+  for (const p of candidates) {
+    try {
+      const v = fs.readFileSync(p, 'utf8').trim();
+      if (v) return v;
+    } catch {}
+  }
+  return '0.0.0';
+}
+
 // ---------------------------------------------------------------- 2. index.html polyfill
 const indexPath = path.join(DIST, 'index.html');
 if (fs.existsSync(indexPath)) {
@@ -131,6 +151,46 @@ if (fs.existsSync(indexPath)) {
     // 老 WebKit 缺的几个小东西，补上成本极低、对老系统无害：
     //   Object.hasOwn        Safari 15.4+
     //   Array/String .at()   Safari 15.4+
+    // 注入两部分：
+    //  1) 老 WebKit 缺的小 API（Object.hasOwn / .at）
+    //  2) Electron preload 的 bridge 垫片
+    //
+    // 为什么 bridge 要在服务端注入：
+    //   dsh 的界面现在由 Gecko（或 SFSafariViewController）渲染，
+    //   这两条路径都**没有**原生 JS 注入通道（GeckoView 封装没暴露
+    //   evaluateJS）。而 Web UI 依赖 window.dshDesktop.app.getPath()
+    //   等 API 来定位 provider 配置、工作区目录 —— 缺了就会表现为
+    //   「内置模型缺失、路径不自动补全、权限状态不可用」。
+    //
+    //   页面是我们自己内核提供的，直接在 index.html 里定义这些 API
+    //   最省事，而且与渲染器无关：Gecko / Safari / Renard 都能用。
+    //
+    //   用 `if(!window.X)` 保护：将来若有真正的原生 bridge，它会优先。
+    const ver = readKernelVersion(DIST);
+    const bridge =
+      'var __r="/var/mobile/Media/deepseek-harness";' +
+      'var __p={home:"/var/mobile",userData:__r+"/data",temp:__r+"/cache/tmp",' +
+      'documents:__r+"/workspaces",workspaces:__r+"/workspaces",' +
+      'logs:__r+"/logs",config:__r+"/config",cache:__r+"/cache"};' +
+      'function __pathFor(k){return __p[k]||__r}' +
+      'if(!window.__DSH_HOST_PATHS__)window.__DSH_HOST_PATHS__={pathFor:__pathFor};' +
+      'if(!window.__DSH_LOCALE__)window.__DSH_LOCALE__={' +
+      'read:function(){return "zh-CN"},onChange:function(){return function(){}}};' +
+      'if(!window.dshOnboarding)window.dshOnboarding={' +
+      'hasApiKey:function(){return true},setActive:function(){}};' +
+      'if(!window.dshDesktop)window.dshDesktop={app:{' +
+      'getVersion:function(){return ' + JSON.stringify(ver) + '},' +
+      'getPlatform:function(){return "ios"},' +
+      'getPath:__pathFor,quit:function(){}}};' +
+      'if(!window.dshPlatform)window.dshPlatform={' +
+      'open:function(){},close:function(){},setBounds:function(){}};' +
+      'if(!window.dshDesktopBoot)window.dshDesktopBoot={' +
+      'ready:function(){},failed:function(){}};' +
+      'if(!window.__DSH_DIRECTORY_PICKER__)window.__DSH_DIRECTORY_PICKER__={' +
+      'pick:function(){return new Promise(function(res){' +
+      'var d=window.prompt("输入工作区文件夹的完整路径",' +
+      '__r+"/workspaces");res(d||null)})}};';
+
     const polyfill =
       '<script id="dsh-ios-polyfill">' +
       'if(!Object.hasOwn){Object.hasOwn=function(o,k){' +
@@ -139,6 +199,7 @@ if (fs.existsSync(indexPath)) {
       'var n=this.length;var k=i<0?n+i:i;return (k<0||k>=n)?undefined:this[k]}}' +
       'if(!String.prototype.at){String.prototype.at=function(i){' +
       'var n=this.length;var k=i<0?n+i:i;return (k<0||k>=n)?undefined:this[k]}}' +
+      '(function(){' + bridge + '})();' +
       '</script>';
     html = html.replace('<head>', '<head>\n    ' + polyfill);
     fs.writeFileSync(indexPath, html, 'utf8');
