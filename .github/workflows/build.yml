@@ -258,19 +258,23 @@ jobs:
           cp -R build/work/npm/node_modules "$JB/usr/lib/dsh/"
           install -m 644 build/shims/ios-image-shim.mjs "$JB/usr/lib/dsh/ios-image-shim.mjs"
 
-          # 前端产物降级：class static blocks 需要 Safari 16.4+，
-          # 老 WebKit 解析到这个语法直接白屏（且 window.onerror 抓不到）。
-          # 真机上 Safari/WKWebView 白屏、Renard(Gecko) 正常，就是这个原因。
-          node build/scripts/patch-web-frontend.js \
-              "$JB/usr/lib/dsh/node_modules/@deepseek-ai/dsh-web-frontend/dist"
-          find "$JB" -name '*.node' -delete
-
           # 版本戳：App / dsh-ctl 靠它判断「跑着的内核是不是当前装的版本」。
           # 没有这个文件时，旧内核占着端口根本发现不了。
+          #
+          # 注意顺序：必须在 patch-web-frontend 之前写。
+          # 那个脚本会把真实版本号注入 index.html 的
+          # dshDesktop.app.getVersion()，VERSION 不存在就只能填 0.0.0。
           printf '%s\n' "${{ needs.version.outputs.pkgver }}" \
               > "$JB/usr/lib/dsh/VERSION"
           printf '%s\n' "${{ needs.version.outputs.kernel }}" \
               > "$JB/usr/lib/dsh/KERNEL_VERSION"
+
+          # 前端产物降级 + 注入 Electron bridge：
+          #   · class static blocks 需要 Safari 16.4+，老 WebKit 直接白屏
+          #   · bridge 让 Gecko / Safari 渲染时也能拿到 dshDesktop 等 API
+          node build/scripts/patch-web-frontend.js \
+              "$JB/usr/lib/dsh/node_modules/@deepseek-ai/dsh-web-frontend/dist"
+          find "$JB" -name '*.node' -delete
 
       - name: 生成 DEBIAN 控制文件
         run: |
