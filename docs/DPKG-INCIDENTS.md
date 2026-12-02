@@ -377,9 +377,40 @@ find_dpkg_root() {
 | **B. 本包半配置** | `Status: install ok half-configured` | 只改本包那一行 |
 | **C. 数据库整个没了** | `status` 和 `status-old` 都不存在 | **无法本机恢复**，重装越狱环境 |
 
-`fix-dpkg.sh` 按 A → B 的顺序处理：先恢复数据库，再修半配置。
-实测（假根模拟）：status 被删 + 本包半配置 → 一次跑完，两个问题都解决，
-其它包的记录原样保留。
+`fix-dpkg.sh` 是**通用**的，不限某个包。它按「由轻到重」处理：
+
+```
+① status 被删 → 从 status-old 恢复
+② 先跑 dpkg --configure -a
+   unpacked / triggers-pending 这类状态 dpkg 自己就能修好，
+   根本不需要改数据库（实测：dpkg 自修成功时，脚本一个字节都不写）
+③ 还坏着的包 → 才把 Status 改成 install ok installed
+④ 再跑一次 dpkg --configure -a
+```
+
+用法：
+
+```sh
+sh fix-dpkg.sh                  # 修所有坏包
+sh fix-dpkg.sh <包名> [<包名>]  # 只修指定的
+sh fix-dpkg.sh --dry-run        # 只看会改什么
+```
+
+安全规则：
+
+- 只改**状态不正常**的包，健康包一个字节都不动
+- 一次 awk 遍历改完所有目标包（不是逐个重写文件）
+- 校验：包数量不变、每个目标的新状态正确、大小变化在合理范围
+- 校验不过就中止，原文件不动
+
+实测（假根，6 个包含 3 个坏：half-configured / half-installed / unpacked）：
+
+```
+dry-run          → 列出 3 个目标，文件未动（包数仍 6）✓
+全量修复         → 3 个全部改成 installed，2 个健康包原样，包数 6→6 ✓
+只修指定包       → 只改 com.halfconf，另两个保持坏状态 ✓
+dpkg 自修成功    → 不写数据库，不产生备份 ✓
+```
 
 ### 9.2 为什么 C 不能自动修
 
