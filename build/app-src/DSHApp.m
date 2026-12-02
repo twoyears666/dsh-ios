@@ -406,14 +406,43 @@ static NSInteger DSHProbeStatus(void) {
 
 #pragma mark - AppDelegate
 
+// 注意：这个 AppDelegate 在 Gecko 可用时**不会被使用** ——
+// Gecko 的 nsAppShell 会调 UIApplicationMain(..., @"AppShellDelegate")，
+// 用它的 delegate。窗口和界面全部由下面的 SceneDelegate 提供。
+//
+// 保留它是为了 Gecko 不可用时的兜底路径（我们自己调 UIApplicationMain）。
 @implementation DSHAppDelegate
 
 - (BOOL)application:(UIApplication *)application
 didFinishLaunchingWithOptions:(NSDictionary *)launchOptions {
-    self.window = [[UIWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
+    DSHLog(@"AppDelegate didFinishLaunching（有 scene manifest 时不建窗口）");
+    return YES;
+}
+
+@end
+
+#pragma mark - SceneDelegate
+
+@implementation DSHSceneDelegate
+
+- (void)scene:(UIScene *)scene
+willConnectToSession:(UISceneSession *)session
+      options:(UISceneConnectionOptions *)connectionOptions {
+    if (![scene isKindOfClass:[UIWindowScene class]]) {
+        DSHLog(@"⚠ scene 不是 UIWindowScene，无法建窗口");
+        return;
+    }
+    UIWindowScene *ws = (UIWindowScene *)scene;
+
+    DSHLog(@"SceneDelegate 已连接，建窗口");
+    self.window = [[UIWindow alloc] initWithWindowScene:ws];
     self.window.rootViewController = [[DSHRootVC alloc] init];
     [self.window makeKeyAndVisible];
-    return YES;
+    DSHLog(@"窗口已显示 %@", NSStringFromCGRect(self.window.bounds));
+}
+
+- (void)sceneDidBecomeActive:(UIScene *)scene {
+    DSHLog(@"scene 进入活跃状态");
 }
 
 @end
