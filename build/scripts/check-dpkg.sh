@@ -187,6 +187,12 @@ else
     if [ -n "$OTHERS" ]; then
         say "  ⚠ 以下包状态不正常（应该是 install ok installed）："
         printf '%s\n' "$OTHERS"
+        say ""
+        say "  如果某个坏包修不好、又卡住 dpkg，可以把它摘掉："
+        say "     sh remove-broken-pkg.sh              （先列出坏包）"
+        say "     sh remove-broken-pkg.sh <包名>       （预览）"
+        say "     sh remove-broken-pkg.sh <包名> --apply   （执行）"
+        say "  注意：关键包（dpkg/apt/Sileo 等）会被拒绝，健康包也会被拒绝。"
         PROBLEMS=1
     else
         say "  ✓ 所有包状态都是 install ok installed"

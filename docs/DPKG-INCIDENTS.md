@@ -392,6 +392,59 @@ find_dpkg_root() {
 所以 C 的唯一正解是重装越狱环境（Dopamine → Settings →
 Reinstall Jailbreak Environment）。用户数据在 `/var/mobile/Media`，不受影响。
 
+### 9.2b 移除坏包（`remove-broken-pkg.sh`）
+
+有些包会卡在 `install ok half-configured` 且**修不好**（文件已残缺、
+postinst 逻辑本身有 bug）。这时它每次都会阻塞 dpkg，唯一的出路是
+把它从数据库里摘掉。
+
+但这操作很危险 —— 摘错一个关键包，包管理器就彻底没救了。
+所以脚本设计了三道闸：
+
+| 闸 | 规则 | 为什么 |
+|---|---|---|
+| 1 | **只允许移除状态不正常的包** | 健康包直接改数据库会留下孤儿文件，比现在更糟；健康包应该用 `dpkg --remove` |
+| 2 | **关键包永不删除** | `dpkg`/`apt`/`sileo`/`ellekit`/`firmware` 等删了，连修复工具都装不了 |
+| 3 | **默认只预览，必须 `--apply`** | 少打一个参数不会造成损失 |
+
+关键包判定（名字匹配即拒绝）：
+
+```
+dpkg  apt  sileo  zebra  cydia  installer  trollstore
+firmware  base  bash  zsh  coreutils  shell-cmds  uikittools
+diskdev-cmds  file-cmds  system-cmds  sed  grep  findutils
+ellekit  libhooker  substrate*  mobilesubstrate  preferenceloader
+```
+
+用法：
+
+```sh
+sh remove-broken-pkg.sh                    # 列出所有坏包（🔒 标关键包）
+sh remove-broken-pkg.sh com.broken.app     # 预览：会做什么
+sh remove-broken-pkg.sh com.broken.app --apply          # 执行
+sh remove-broken-pkg.sh com.broken.app --apply --purge  # 同时删文件
+```
+
+执行时做四件事：
+
+1. 备份 `status` → `status.bak.<时间戳>`
+2. 从 `status` 删除该包的整段记录（校验：包数量必须正好少 1）
+3. 把 `info/<包名>.*` 归档到 `info/removed.<时间戳>/`
+4. **默认不删已安装的文件**（只摘数据库记录）；`--purge` 才删，
+   且对 `/`、`/var`、`/var/jb/usr`、`/var/mobile/Media` 等目录做了保护
+
+实测（假根，5 个包其中 2 个半配置、1 个是关键包）：
+
+```
+无参数        → 列出 2 个坏包，dpkg-helper 标 🔒
+健康包        → 拒绝，提示改用 dpkg --remove
+关键包(坏了)  → 拒绝，提示重装越狱环境
+坏包          → 预览，文件未动（包数仍 5）
+坏包 --apply  → 包数 5→4，目标移除，
+                关键包完好保留，其它包未动，
+                备份 + info 归档齐全
+```
+
 ### 9.3 手动恢复步骤（B 情况）
 
 如果已经中招（Sileo 打不开、`dpkg -l` 显示 `iF`）：
