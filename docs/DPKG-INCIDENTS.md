@@ -340,7 +340,59 @@ install_diag() {
 
 ---
 
-## 9. dpkg 半配置时的恢复步骤
+## 9. 恢复步骤
+
+### 9.0 先搞清楚数据库在哪（rootless 陷阱）
+
+**rootless 越狱（Dopamine 等）的 dpkg 数据库在 `/var/jb/var/lib/dpkg`，
+不是 `/var/lib/dpkg`。**
+
+这是本项目的 `preinst` 早就处理了的事：
+
+```sh
+DPKG_DIR=/var/jb/var/lib/dpkg
+[ -d "$DPKG_DIR" ] || DPKG_DIR=/var/lib/dpkg
+```
+
+但手写恢复脚本时很容易漏掉这一点 —— 在 rootless 设备上查
+`/var/lib/dpkg` 会得到「不存在」，于是误判成「数据库被删了」，
+实际只是路径不对。
+
+**两个脚本都自动探测**：
+
+```sh
+find_dpkg_root() {
+    for d in /var/jb/var/lib/dpkg /var/lib/dpkg; do
+        [ -d "$d" ] && { printf '%s\n' "$d"; return 0; }
+    done
+    return 1
+}
+```
+
+### 9.1 三种损坏，三种对策
+
+| 情况 | 症状 | 对策 |
+|---|---|---|
+| **A. status 被删** | `status` 不存在，`status-old` 还在 | 自动从 `status-old` 恢复 |
+| **B. 本包半配置** | `Status: install ok half-configured` | 只改本包那一行 |
+| **C. 数据库整个没了** | `status` 和 `status-old` 都不存在 | **无法本机恢复**，重装越狱环境 |
+
+`fix-dpkg.sh` 按 A → B 的顺序处理：先恢复数据库，再修半配置。
+实测（假根模拟）：status 被删 + 本包半配置 → 一次跑完，两个问题都解决，
+其它包的记录原样保留。
+
+### 9.2 为什么 C 不能自动修
+
+`status` 记录了每个包的名字、版本、文件清单、依赖关系、维护者脚本状态。
+这些信息**只有 dpkg 自己写过**，没有它就无法推断「装了什么、装到哪、怎么卸」。
+
+凭空生成一个 status 只会让 dpkg 认为「什么都没装」，
+之后卸载/升级全是错的 —— 比坏掉更危险。
+
+所以 C 的唯一正解是重装越狱环境（Dopamine → Settings →
+Reinstall Jailbreak Environment）。用户数据在 `/var/mobile/Media`，不受影响。
+
+### 9.3 手动恢复步骤（B 情况）
 
 如果已经中招（Sileo 打不开、`dpkg -l` 显示 `iF`）：
 
@@ -370,7 +422,7 @@ cp /var/lib/dpkg/status /var/lib/dpkg/status.bak
 #   正常是：    Status: install ok installed
 ```
 
-用 Filza 编辑 `/var/lib/dpkg/status`，把
+用 Filza 编辑 dpkg 的 status 文件（**rootless 在 `/var/jb/var/lib/dpkg/status`**），把
 
 ```
 Status: install ok half-configured
