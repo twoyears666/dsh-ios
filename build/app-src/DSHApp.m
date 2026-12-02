@@ -95,6 +95,10 @@ static NSInteger DSHProbeStatus(void) {
 @property (nonatomic, strong) SFSafariViewController *safari;
 @property (nonatomic, assign) NSInteger tries;
 @property (nonatomic, assign) BOOL starting;
+// 诊断用：spawn 的结果，失败时直接显示到屏幕上
+@property (nonatomic, assign) int spawnRC;
+@property (nonatomic, assign) pid_t spawnPID;
+@property (nonatomic, copy)   NSString *nodePathUsed;
 @end
 
 @implementation DSHRootVC
@@ -121,7 +125,8 @@ static NSInteger DSHProbeStatus(void) {
     self.status.textColor = [UIColor whiteColor];
     self.status.textAlignment = NSTextAlignmentCenter;
     self.status.numberOfLines = 0;
-    self.status.font = [UIFont systemFontOfSize:15];
+    // 诊断信息可能有十几行，用等宽小字号，保证能看清又不溢出
+    self.status.font = [UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightRegular];
     self.status.translatesAutoresizingMaskIntoConstraints = NO;
     [self.view addSubview:self.status];
 
@@ -215,6 +220,11 @@ static NSInteger DSHProbeStatus(void) {
         int rc = [DSHShell spawnDetached:node args:args logPath:logPath
                                      env:[self kernelEnv] suspended:YES pid:&pid];
         DSHLog(@"spawn node rc=%d pid=%d", rc, pid);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self.spawnRC = rc;
+            self.spawnPID = pid;
+            self.nodePathUsed = node;
+        });
         if (rc == 0 && pid > 0) {
             [DSHJIT enableForPid:pid];       // nowasm 档不需要 JIT，试一次记录用
             kill(pid, SIGCONT);
@@ -261,6 +271,45 @@ static NSInteger DSHProbeStatus(void) {
 
 #pragma mark 等端口 → present Safari
 
+/// 把关键诊断信息拼成屏幕文字 —— 设备上没终端，只能靠这个截图定位。
+- (NSString *)diagnosticText:(NSInteger)code {
+    NSMutableString *t = [NSMutableString string];
+    [t appendFormat:@"内核未就绪（HTTP %ld，%ld 秒）\n\n", (long)code, (long)self.tries];
+    [t appendFormat:@"spawn rc=%d  pid=%d\n", self.spawnRC, (int)self.spawnPID];
+
+    if (self.spawnRC != 0) {
+        [t appendFormat:@"\n⚠ spawn 失败（rc=%d）\n", self.spawnRC];
+        [t appendFormat:@"node: %@\n", self.nodePathUsed ?: @"(无)"];
+        [t appendFormat:@"errno 常见原因：\n"];
+        [t appendFormat:@"  EPERM(1)  → 沙盒/权限\n"];
+        [t appendFormat:@"  ENOENT(2) → node 不存在或缺少 dylib\n"];
+        [t appendFormat:@"  EACCES(13)→ 不可执行\n"];
+    } else if (self.spawnPID > 0) {
+        int alive = (kill(self.spawnPID, 0) == 0);
+        [t appendFormat:@"进程存活: %@\n", alive ? @"是（但端口没监听）" : @"否（已退出）"];
+    }
+
+    // app-spawn.log 最后几行
+    NSString *log = [kDataRoot stringByAppendingPathComponent:@"logs/app-spawn.log"];
+    NSString *body = [NSString stringWithContentsOfFile:log
+                                               encoding:NSUTF8StringEncoding
+                                                  error:NULL];
+    if (body.length > 0) {
+        NSArray *lines = [body componentsSeparatedByString:@"\n"];
+        NSUInteger n = lines.count;
+        NSUInteger from = (n > 6) ? (n - 6) : 0;
+        [t appendFormat:@"\n--- app-spawn.log ---\n"];
+        for (NSUInteger i = from; i < n; i++) {
+            NSString *l = lines[i];
+            if (l.length > 200) l = [l substringToIndex:200];
+            if (l.length > 0) [t appendFormat:@"%@\n", l];
+        }
+    } else {
+        [t appendFormat:@"\n(app-spawn.log 为空或不存在)\n"];
+    }
+    return t;
+}
+
 - (void)poll {
     self.tries += 1;
     NSInteger code = DSHProbeStatus();
@@ -281,12 +330,16 @@ static NSInteger DSHProbeStatus(void) {
         return;
     }
     if (self.tries > 100) {
-        self.status.text = [NSString stringWithFormat:
-            @"内核未就绪（HTTP %ld）。\n请检查 app-spawn.log", (long)code];
+        self.status.text = [self diagnosticText:code];
         return;
     }
-    self.status.text = [NSString stringWithFormat:
-        @"正在启动内核…（HTTP %ld，%ld 秒）", (long)code, (long)self.tries];
+    if (self.tries <= 5) {
+        self.status.text = [NSString stringWithFormat:
+            @"正在启动内核…（HTTP %ld，%ld 秒）", (long)code, (long)self.tries];
+    } else {
+        // 超过 5 秒还没起来，把诊断信息直接显示到屏幕上
+        self.status.text = [self diagnosticText:code];
+    }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{ [self poll]; });
 }
