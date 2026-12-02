@@ -3,18 +3,28 @@
 # fix-dpkg.sh —— 修复 dpkg 损坏（通用，不限某个包）
 #
 # 用法（Filza 里运行，**需要 root**）：
-#     sh fix-dpkg.sh                  # 修所有坏包
+#     sh fix-dpkg.sh                  # 修所有坏包（默认不碰 dpkg 命令）
 #     sh fix-dpkg.sh <包名> [<包名>]  # 只修指定的包
 #     sh fix-dpkg.sh --dry-run        # 只看会改什么，不动文件（不需要 root）
+#     sh fix-dpkg.sh --configure      # 修完再跑一次 dpkg --configure -a
+#                                     # （可能卡住，只在确定 Sileo 能用时才加）
 #
-# 它按「由轻到重」的顺序处理，尽量不动数据库：
+# 处理顺序：
 #
 #   ① status 被删 → 从 status-old 恢复
-#   ② 先跑 dpkg --configure -a
-#      —— unpacked / triggers-pending 这类状态 dpkg 自己就能修好，
-#         根本不需要改数据库
-#   ③ 还坏着的包 → 才把 Status 改成 install ok installed
-#   ④ 再跑一次 dpkg --configure -a
+#   ② 直接定位所有状态不正常的包
+#   ③ 备份 + 一次性把它们的 Status 改成 install ok installed
+#   ④ 校验（包数量不变 / 目标状态正确 / 大小变化合理）
+#   ⑤ 复查
+#
+# ⚠ **默认不调用 dpkg --configure -a。**
+#
+#   原因：Sileo 修 dpkg 走的就是这条路。你需要跑本脚本，说明
+#   Sileo 已经用不了了 —— 那 `dpkg --configure -a` 也大概率失败，
+#   而且它可能**卡住不返回**（某个 postinst 在等东西），
+#   在 Filza 里没有 Ctrl-C，只能强杀。
+#
+#   需要的话可以显式加 --configure，脚本会提示风险。
 #
 # ⚠ rootless 越狱（Dopamine 等）的数据库在 /var/jb/var/lib/dpkg，
 #   不是 /var/lib/dpkg。脚本自动探测。
@@ -33,9 +43,11 @@ LOG="$LOG_DIR/dpkg-fix.log"
 DRY=0
 TARGETS=""
 
+RUN_CONFIGURE=0
 for a in "$@"; do
     case "$a" in
         --dry-run|-n) DRY=1 ;;
+        --configure)  RUN_CONFIGURE=1 ;;
         -*)           : ;;
         *)            TARGETS="$TARGETS $a" ;;
     esac
@@ -177,34 +189,22 @@ if [ ! -f "$STATUS" ]; then
     fi
 fi
 
-# ---------------------------------------------------------------- ② 先让 dpkg 自修
-say "--- ② 先跑 dpkg --configure -a（让 dpkg 自己修）---"
-BEFORE=$(list_broken "$STATUS")
-NBEFORE=$(printf '%s\n' "$BEFORE" | grep -c . 2>/dev/null)
-[ -z "$NBEFORE" ] && NBEFORE=0
-say "  当前坏包数: $NBEFORE"
-
-if [ -n "$DPKG_BIN" ] && [ "$DRY" != "1" ]; then
-    OUT=$("$DPKG_BIN" --configure -a 2>&1)
-    RC=$?
-    if [ -n "$OUT" ]; then
-        printf '%s\n' "$OUT" | head -30 | while read -r line; do say "    $line"; done
-    fi
-    say "  退出码: $RC"
-else
-    say "  [dry-run] 跳过"
-fi
-say ""
-
+# ---------------------------------------------------------------- ② 定位坏包
+#
+# 这里**不调用 dpkg --configure -a**。
+# Sileo 修 dpkg 走的就是那条路；你需要本脚本说明 Sileo 已经用不了，
+# 那 dpkg 的 configure 也大概率失败或卡死（某个 postinst 在等东西）。
+# 直接看数据库，把状态修正是最快、最不会卡住的做法。
+say "--- ② 定位状态不正常的包 ---"
 AFTER_CONFIGURE=$(list_broken "$STATUS")
 NAFTER=$(printf '%s\n' "$AFTER_CONFIGURE" | grep -c . 2>/dev/null)
 [ -z "$NAFTER" ] && NAFTER=0
-say "  自修后坏包数: $NAFTER"
+say "  发现坏包: $NAFTER 个"
 
 if [ "$NAFTER" = "0" ]; then
     say ""
     say "=================================================="
-    say " 修复完成 ✓（dpkg 自己修好了，没动数据库）"
+    say " 没有需要修复的包 ✓"
     say "=================================================="
     say ""
     exit 0
@@ -370,16 +370,25 @@ fi
 rm -f "$LISTFILE_TMP" 2>/dev/null || true
 say ""
 
-# ---------------------------------------------------------------- ⑥ 再 configure
-say "--- ⑥ 再跑 dpkg --configure -a ---"
-if [ -n "$DPKG_BIN" ]; then
-    OUT=$("$DPKG_BIN" --configure -a 2>&1)
-    RC=$?
-    [ -n "$OUT" ] && printf '%s\n' "$OUT" | head -30 | while read -r line; do say "  $line"; done
-    say "  退出码: $RC"
-    [ "$RC" != "0" ] && say "  ⚠ 仍有失败，见上"
+# ---------------------------------------------------------------- ⑥ 可选 configure
+if [ "$RUN_CONFIGURE" = "1" ]; then
+    say "--- ⑥ 跑 dpkg --configure -a（你显式要求的）---"
+    say "  ⚠ 这一步可能卡住。如果超过一两分钟没动静，"
+    say "     在 Filza 里强制结束本脚本即可 —— status 已经改好了，"
+    say "     不会因为中断而回退。"
+    say ""
+    if [ -n "$DPKG_BIN" ]; then
+        OUT=$("$DPKG_BIN" --configure -a 2>&1)
+        RC=$?
+        [ -n "$OUT" ] && printf '%s\n' "$OUT" | head -30 | while read -r line; do say "  $line"; done
+        say "  退出码: $RC"
+    else
+        say "  （没有 dpkg 可执行文件）"
+    fi
 else
-    say "  （没有 dpkg 可执行文件）"
+    say "--- ⑥ 跳过 dpkg --configure -a ---"
+    say "  默认不跑：Sileo 用不了时它大概率也失败，还可能卡死。"
+    say "  需要的话加 --configure。"
 fi
 say ""
 

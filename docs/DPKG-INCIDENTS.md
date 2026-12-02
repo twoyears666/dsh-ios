@@ -377,23 +377,51 @@ find_dpkg_root() {
 | **B. 本包半配置** | `Status: install ok half-configured` | 只改本包那一行 |
 | **C. 数据库整个没了** | `status` 和 `status-old` 都不存在 | **无法本机恢复**，重装越狱环境 |
 
-`fix-dpkg.sh` 是**通用**的，不限某个包。它按「由轻到重」处理：
+`fix-dpkg.sh` 是**通用**的，不限某个包。
+
+### 为什么不调用 `dpkg --configure -a`
+
+这是本项目最容易踩错的一个设计点。
+
+`dpkg --configure -a` 正是 **Sileo 修 dpkg 时做的事**。反过来说：
+
+> 你需要跑这个脚本，说明 Sileo 已经用不了了 ——
+> 那么 `dpkg --configure -a` 也大概率失败。
+
+而且它可能**卡住不返回**（某个包的 postinst 在等东西）。
+在 Filza 里跑脚本没有 Ctrl-C，只能强杀进程。
+
+所以脚本**默认完全不调用任何 dpkg 修复命令**，直接改数据库：
 
 ```
 ① status 被删 → 从 status-old 恢复
-② 先跑 dpkg --configure -a
-   unpacked / triggers-pending 这类状态 dpkg 自己就能修好，
-   根本不需要改数据库（实测：dpkg 自修成功时，脚本一个字节都不写）
-③ 还坏着的包 → 才把 Status 改成 install ok installed
-④ 再跑一次 dpkg --configure -a
+② 直接定位所有状态不正常的包
+③ 备份 + 一次性把它们的 Status 改成 install ok installed
+④ 校验（包数量不变 / 目标状态正确 / 大小变化合理）
+⑤ 复查
 ```
+
+实测：两个坏包的场景，全程 **0.074 秒**，`dpkg` 一次都没被调用。
+（对照组：如果跑 `--configure`，假 dpkg 里故意 sleep 3 秒，耗时立刻变成 3 秒以上。）
+
+保留的 dpkg 命令只有一个只读查询 `dpkg --audit`（不执行维护者脚本、
+不改任何东西），用于复查。
+
+需要 `--configure` 时显式加：
+
+```sh
+sh fix-dpkg.sh --configure
+```
+
+脚本会先警告「可能卡住，超时一两分钟就直接强杀，status 已经改好不会回退」。
 
 用法：
 
 ```sh
-sh fix-dpkg.sh                  # 修所有坏包
+sh fix-dpkg.sh                  # 修所有坏包（不碰 dpkg 命令）
 sh fix-dpkg.sh <包名> [<包名>]  # 只修指定的
 sh fix-dpkg.sh --dry-run        # 只看会改什么
+sh fix-dpkg.sh --configure      # 修完再跑 dpkg --configure -a（可能卡住）
 ```
 
 安全规则：
