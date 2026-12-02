@@ -405,10 +405,36 @@ jobs:
                    Applications/DSH.app/DSH Applications/DSH.app/Info.plist; do
               if [ -e "$JB/$f" ]; then echo "  ✅ $f"; else echo "  ❌ $f"; exit 1; fi
           done
-          echo "=== 零原生模块 ==="
-          N=$(find "$JB" -name '*.node' -o -name '*.dylib' | wc -l)
-          echo "  .node/.dylib: $N"
-          test "$N" = "0" || exit 1
+          echo "=== 原生模块检查 ==="
+          # .node（Node 原生插件）在 iOS 上无法加载，必须为 0
+          NNODE=$(find "$JB" -name '*.node' | wc -l | tr -d ' ')
+          echo "  .node: $NNODE"
+          test "$NNODE" = "0" || { echo "  ❌ 不该有 .node"; exit 1; }
+
+          # .dylib 只允许出现在 App 的 Frameworks/ 下 —— 那是内嵌的 Gecko
+          # 引擎依赖（XUL + NSS + 图形库等），不是 Node 原生插件。
+          NDYLIB=$(find "$JB" -name '*.dylib' | grep -v "/Applications/DSH.app/Frameworks/" | wc -l | tr -d ' ' || true)
+          echo "  .dylib（Frameworks/ 之外）: $NDYLIB"
+          test "$NDYLIB" = "0" || { echo "  ❌ Frameworks/ 之外不该有 dylib"; exit 1; }
+
+          # Gecko 内嵌完整性
+          if [ -d "$JB/Applications/DSH.app/Frameworks/GeckoView.framework" ]; then
+              echo "=== Gecko 内嵌 ==="
+              for g in Frameworks/GeckoView.framework/GeckoView \
+                       Frameworks/GeckoShell.framework/GeckoShell \
+                       Frameworks/XUL \
+                       PlugIns/"Reynard Helper.appex"/"Reynard Helper" \
+                       jb_ptrace_jit; do
+                  if [ -e "$JB/Applications/DSH.app/$g" ]; then
+                      echo "  ✅ $g"
+                  else
+                      echo "  ⚠ 缺 $g（Gecko 可能起不来）"
+                  fi
+              done
+              echo "  dylib 数量: $(find "$JB/Applications/DSH.app/Frameworks" -name '*.dylib' | wc -l | tr -d ' ')"
+          else
+              echo "=== 没有内嵌 Gecko（走 Safari 兜底）==="
+          fi
           echo "=== 可执行位 ==="
           for f in usr/bin/dsh usr/bin/dsh-doctor usr/bin/dsh-url \
                    Applications/DSH.app/runtime/node Applications/DSH.app/DSH; do

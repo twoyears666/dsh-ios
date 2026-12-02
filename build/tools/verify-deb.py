@@ -185,15 +185,34 @@ def main() -> int:
         else:
             errors += fail(f"缺失 {f}")
 
-    # ---- 4. 零原生模块 ----
+    # ---- 4. 原生模块检查 ----
+    #
+    # 规则分两类：
+    #   · .node / .so / .dll —— Node 原生插件，iOS 上无法加载，必须为 0
+    #   · .dylib —— 只允许出现在 Applications/DSH.app/Frameworks/ 下，
+    #     那是内嵌的 Gecko 引擎依赖（XUL + NSS + 图形库），不是 Node 插件
     print("\n[4] 原生模块检查")
-    native = [n for n in names if n.endswith(FORBIDDEN_SUFFIX)]
-    if native:
-        errors += fail(f"发现 {len(native)} 个原生模块:")
-        for n in native[:5]:
+    GEO = "Applications/DSH.app/Frameworks/"
+    forbidden = [n for n in names
+                 if n.endswith((".node", ".so", ".dll"))]
+    stray_dylib = [n for n in names
+                   if n.endswith(".dylib") and not n.startswith(GEO)]
+    gecko_dylib = [n for n in names
+                   if n.endswith(".dylib") and n.startswith(GEO)]
+
+    if forbidden:
+        errors += fail(f"发现 {len(forbidden)} 个不该有的原生模块:")
+        for n in forbidden[:5]:
             print(f"       {n}")
     else:
-        errors += ok("0 个 .node/.dylib/.so")
+        errors += ok("0 个 .node/.so/.dll")
+
+    if stray_dylib:
+        errors += fail(f"Frameworks/ 之外有 {len(stray_dylib)} 个 dylib:")
+        for n in stray_dylib[:5]:
+            print(f"       {n}")
+    else:
+        errors += ok(f"dylib 只在 Frameworks/ 内（Gecko 依赖 {len(gecko_dylib)} 个）")
 
     # ---- 5. 可执行位 ----
     print("\n[5] 可执行位")
