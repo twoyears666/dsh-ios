@@ -149,11 +149,21 @@ if [ -n "$EMBED" ] && [ -d "$EMBED/Frameworks/GeckoView.framework" ]; then
     log "嵌入 Gecko 渲染层"
     mkdir -p "$APP/Frameworks" "$APP/PlugIns"
 
-    cp -R "$EMBED/Frameworks/GeckoView.framework" "$APP/Frameworks/" \
-        && log "  ✓ GeckoView.framework"
+    # 整个 Frameworks/ 都要拷：
+    #   GeckoView.framework  —— API 层（含 Modules/GeckoView.swiftmodule，
+    #                           我们的 GeckoShell.framework 要 import 它）
+    #   XUL                  —— 引擎主体（224MB）
+    #   lib*.dylib           —— NSS / 图形 / 媒体等依赖
+    # 少任何一个，Gecko 都起不来。
+    if cp -R "$EMBED/Frameworks/." "$APP/Frameworks/"; then
+        log "  ✓ Frameworks/（GeckoView.framework + XUL + dylib）"
+        log "    共 $(ls -1 "$APP/Frameworks" | wc -l | tr -d ' ') 项"
+    else
+        warn "  Frameworks 复制失败"
+    fi
 
     if [ -d "$EMBED/PlugIns/Reynard Helper.appex" ]; then
-        cp -R "$EMBED/PlugIns/Reynard Helper.appex" "$APP/PlugIns/" \
+        cp -R "$EMBED/PlugIns/." "$APP/PlugIns/" \
             && log "  ✓ Reynard Helper.appex（Gecko 引擎进程）"
     else
         warn "  嵌入包里没有 Reynard Helper.appex，引擎进程会缺失"
@@ -190,20 +200,29 @@ if command -v ldid >/dev/null 2>&1; then
         || log "  ⚠ ldid 失败（postinst 会在设备上补签）"
 
     if [ "$GECKO_EMBEDDED" = true ]; then
-        # 嵌入的每个 Mach-O 都要单独签，否则 dlopen / 扩展启动会被拒
-        for item in \
-            "$APP/Frameworks/GeckoShell.framework/GeckoShell:$SRC/entitlements.plist" \
-            "$APP/Frameworks/GeckoView.framework/GeckoView:$SRC/entitlements.plist" \
-            "$APP/PlugIns/Reynard Helper.appex/Reynard Helper:$GSRC/appex.entitlements" \
-            "$APP/jb_ptrace_jit:$GSRC/jit_helper.entitlements" ; do
-            bin="${item%%:*}"
-            ent="${item##*:}"
-            if [ -f "$bin" ]; then
-                ldid -S"$ent" "$bin" \
-                    && log "  ✅ $(basename "$bin")" \
-                    || warn "  ldid 失败: $bin"
+        # 嵌入的**每一个** Mach-O 都要单独签，否则 dlopen / 扩展启动会被拒。
+        # Gecko 的 Frameworks 里有 XUL + 十几个 dylib，全都要签。
+        signed=0
+        for bin in $(find "$APP/Frameworks" "$APP/PlugIns" -type f \
+                     \( -name "*.dylib" -o -name "XUL" -o -name "GeckoShell" \
+                        -o -name "GeckoView" -o -name "Reynard Helper" \) 2>/dev/null); do
+            case "$bin" in
+                *"Reynard Helper"*) ent="$GSRC/appex.entitlements" ;;
+                *)                  ent="$SRC/entitlements.plist" ;;
+            esac
+            if ldid -S"$ent" "$bin" 2>/dev/null; then
+                signed=$((signed+1))
+            else
+                warn "  ldid 失败: $(basename "$bin")"
             fi
         done
+        log "  ✅ 已伪签 $signed 个 Gecko 组件"
+
+        if [ -f "$APP/jb_ptrace_jit" ]; then
+            ldid -S"$GSRC/jit_helper.entitlements" "$APP/jb_ptrace_jit" \
+                && log "  ✅ jb_ptrace_jit（JIT helper）" \
+                || warn "  ldid 失败: jb_ptrace_jit"
+        fi
     fi
 else
     log "  ⚠ 无 ldid（macOS 上可 brew install ldid；设备上由 postinst 补签）"
