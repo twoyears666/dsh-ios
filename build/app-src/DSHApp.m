@@ -278,12 +278,27 @@ static NSInteger DSHProbeStatus(void) {
     [t appendFormat:@"spawn rc=%d  pid=%d\n", self.spawnRC, (int)self.spawnPID];
 
     if (self.spawnRC != 0) {
-        [t appendFormat:@"\n⚠ spawn 失败（rc=%d）\n", self.spawnRC];
+        [t appendFormat:@"\n⚠ spawn 失败 rc=%d (%s)\n",
+            self.spawnRC, strerror(self.spawnRC)];
         [t appendFormat:@"node: %@\n", self.nodePathUsed ?: @"(无)"];
-        [t appendFormat:@"errno 常见原因：\n"];
-        [t appendFormat:@"  EPERM(1)  → 沙盒/权限\n"];
-        [t appendFormat:@"  ENOENT(2) → node 不存在或缺少 dylib\n"];
-        [t appendFormat:@"  EACCES(13)→ 不可执行\n"];
+        [t appendFormat:@"\n常见原因：\n"];
+        [t appendFormat:@"  1 EPERM  → 沙盒拒绝 / 签名不被认可\n"];
+        [t appendFormat:@"  2 ENOENT → 文件不存在\n"];
+        [t appendFormat:@"  13 EACCES→ 不可执行 / 签名无效\n"];
+        [t appendFormat:@"  8 ENOEXEC→ 不是可执行文件\n"];
+        // 顺带报告 node 文件本身的状态，省得再猜
+        NSString *np = self.nodePathUsed;
+        if (np.length > 0) {
+            NSFileManager *fm = [NSFileManager defaultManager];
+            BOOL exists = [fm fileExistsAtPath:np];
+            BOOL x = [fm isExecutableFileAtPath:np];
+            NSDictionary *at = [fm attributesOfItemAtPath:np error:NULL];
+            [t appendFormat:@"\n文件检查：\n"];
+            [t appendFormat:@"  存在=%@ 可执行=%@ 大小=%@\n",
+                exists ? @"是" : @"否",
+                x ? @"是" : @"否",
+                at ? @([at[NSFileSize] unsignedLongLongValue]) : @"?"];
+        }
     } else if (self.spawnPID > 0) {
         int alive = (kill(self.spawnPID, 0) == 0);
         [t appendFormat:@"进程存活: %@\n", alive ? @"是（但端口没监听）" : @"否（已退出）"];
