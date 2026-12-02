@@ -84,6 +84,89 @@ find_dpkg_bin() {
     return 1
 }
 
+# 关键包黑名单：删了包管理器/越狱环境就废了
+is_critical() {
+    case "$1" in
+        dpkg|dpkg-dev|apt|apt-utils|libapt-pkg*|libapt-inst*) return 0 ;;
+        sileo|zebra|cydia|installer|trollstore*) return 0 ;;
+        firmware|base|bash|zsh|coreutils|shell-cmds|uikittools) return 0 ;;
+        diskdev-cmds|file-cmds|system-cmds|sed|grep|findutils) return 0 ;;
+        ellekit|libhooker|substrate*|mobilesubstrate|preferenceloader) return 0 ;;
+        libc*|launchctl|uikit*) return 0 ;;
+        *)
+            case "$1" in
+                *dpkg*|*apt*|*sileo*|*zebra*|*ellekit*|*substrate*) return 0 ;;
+            esac
+            return 1 ;;
+    esac
+}
+
+# 从 status 里摘掉一个包的整段记录（带校验 + 归档 info）
+# 成功返回 0
+remove_pkg_from_status() {
+    _p="$1"
+    _status="$2"
+    _dir="$3"
+
+    _bak="$_status.bak.rm.$(date '+%Y%m%d-%H%M%S')"
+    if ! cp -p "$_status" "$_bak" 2>/dev/null; then
+        say "      ✗ 备份失败，跳过"
+        return 1
+    fi
+    say "      ✓ 备份 → $_bak"
+
+    _tmp="$_status.rm.$$"
+    awk -v p="$_p" '
+        /^Package: / {
+            inpkg = ($0 == "Package: " p)
+            if (inpkg) next
+            print
+            next
+        }
+        inpkg {
+            if ($0 == "") inpkg = 0
+            next
+        }
+        { print }' "$_status" >"$_tmp" 2>/dev/null
+
+    _old=$(grep -c '^Package: ' "$_status" 2>/dev/null); [ -z "$_old" ] && _old=0
+    _new=$(grep -c '^Package: ' "$_tmp" 2>/dev/null); [ -z "$_new" ] && _new=0
+
+    if [ ! -s "$_tmp" ] || [ "$_new" != "$((_old - 1))" ]; then
+        say "      ✗ 校验失败（包数 $_old→$_new），跳过"
+        rm -f "$_tmp" 2>/dev/null || true
+        return 1
+    fi
+    if grep -q "^Package: $_p\$" "$_tmp" 2>/dev/null; then
+        say "      ✗ 没删干净，跳过"
+        rm -f "$_tmp" 2>/dev/null || true
+        return 1
+    fi
+
+    if mv "$_tmp" "$_status" 2>/dev/null; then
+        chmod 644 "$_status" 2>/dev/null || true
+        chown 0:0 "$_status" 2>/dev/null || true
+        say "      ✓ 已移除（包数 $_old→$_new）"
+    else
+        say "      ✗ 替换失败，从备份恢复"
+        cp -p "$_bak" "$_status" 2>/dev/null || true
+        rm -f "$_tmp" 2>/dev/null || true
+        return 1
+    fi
+
+    # 归档 info
+    _arch="$_dir/info/removed.$(date '+%Y%m%d-%H%M%S')"
+    if mkdir -p "$_arch" 2>/dev/null; then
+        _m=0
+        for _f in "$_dir/info/$_p".*; do
+            [ -e "$_f" ] || continue
+            mv "$_f" "$_arch/" 2>/dev/null && _m=$((_m+1))
+        done
+        [ "$_m" != "0" ] && say "      ✓ 归档 $_m 个 info 文件"
+    fi
+    return 0
+}
+
 # 列出 status 里所有状态不正常的包（"包名<TAB>状态"）
 list_broken() {
     awk '
@@ -304,15 +387,12 @@ NAFTER=$(printf '%s\n' "$AFTER_CONFIGURE" | grep -c . 2>/dev/null)
 say "  发现坏包: $NAFTER 个"
 
 if [ "$NAFTER" = "0" ]; then
-    say ""
-    say "=================================================="
-    say " 没有需要修复的包 ✓"
-    say "=================================================="
-    say ""
-    exit 0
+    say "  → 没有状态问题，跳过改状态这一步"
+    say "     （但 status 文件仍可能解析失败，⑦ 会复查）"
 fi
 say ""
 
+if [ "$NAFTER" != "0" ]; then
 # ---------------------------------------------------------------- ③ 确定目标
 say "--- ③ 还需要改数据库的包 ---"
 if [ -n "$TARGETS" ]; then
@@ -494,38 +574,157 @@ else
 fi
 say ""
 
-# ---------------------------------------------------------------- ⑦ 复查
-say "--- ⑦ 复查 ---"
+fi
+
+# ---------------------------------------------------------------- ⑦ 自动复查
+#
+# 修完之后自动再查一次。如果 dpkg 还是报错（比如 status 里还有别的
+# 非法字段），从错误信息里解析出是哪个包，**逐个问你要不要移除**。
+#
+# 为什么需要这一步：dpkg 的解析错误是**逐条暴露**的 ——
+# 修好第一个，才会看到第二个。手动来回跑很烦。
+say "--- ⑦ 自动复查 ---"
+
+ROUND=1
+MAX_ROUNDS=5
+REMOVED=0
+
+while [ "$ROUND" -le "$MAX_ROUNDS" ]; do
+    if [ -z "$DPKG_BIN" ]; then
+        say "  没有 dpkg 可执行文件，跳过复查"
+        break
+    fi
+
+    ERR=$("$DPKG_BIN" --audit 2>&1)
+    if [ -z "$ERR" ]; then
+        say "  ✓ dpkg --audit 干净（第 $ROUND 轮）"
+        break
+    fi
+
+    say ""
+    say "  第 $ROUND 轮仍有报错："
+    printf '%s\n' "$ERR" | head -6 | while read -r line; do say "      $line"; done
+
+    # 从 "package 'xxx'" 里解析包名
+    BADPKG=$(printf '%s\n' "$ERR" | sed -n "s/.*package '\([^']*\)'.*/\1/p" | head -1)
+
+    if [ -z "$BADPKG" ]; then
+        say ""
+        say "  ⚠ 无法从错误信息里定位到具体包，需要手动处理。"
+        say "     把上面这段报错发给我。"
+        break
+    fi
+
+    say ""
+    say "  出问题的包: $BADPKG"
+
+    # 关键包不删
+    if is_critical "$BADPKG"; then
+        say "  🔒 这是关键包，不能移除。"
+        say "     删了包管理器会彻底无法工作。"
+        say "     需要重装越狱环境：Dopamine → Settings → Reinstall Jailbreak Environment"
+        break
+    fi
+
+    # 确认
+    say ""
+    say "  ┌────────────────────────────────────────────────┐"
+    say "  │ 是否把这个包从 dpkg 数据库里移除？              │"
+    say "  │                                                │"
+    say "  │ 移除后会：                                      │"
+    say "  │   · 从 status 里删掉它的记录（会先备份）        │"
+    say "  │   · 归档它的 info/ 文件                         │"
+    say "  │   · 磁盘上的文件**保留**，不删                  │"
+    say "  │                                                │"
+    say "  │ 之后可以重新安装这个包恢复。                    │"
+    say "  └────────────────────────────────────────────────┘"
+    say ""
+    printf '  移除 %s ? [y/N] ' "$BADPKG"
+
+    ANS=""
+    if ! read -r ANS 2>/dev/null; then
+        # stdin 不可读（比如在 Filza 里跑，没有终端输入）
+        ANS=""
+    fi
+    say ""
+
+    case "$ANS" in
+        y|Y|yes|YES|Yes)
+            say "  → 执行移除"
+            if remove_pkg_from_status "$BADPKG" "$STATUS" "$DPKG_DIR"; then
+                REMOVED=$((REMOVED+1))
+            else
+                say "  ✗ 移除失败，停止"
+                break
+            fi
+            ROUND=$((ROUND+1))
+            ;;
+        *)
+            say "  → 跳过（回答不是 y）"
+            say ""
+            say "  你可以稍后手动移除："
+            say "     sh nuke-broken.sh"
+            say "     sh remove-broken-pkg.sh $BADPKG --apply"
+            break
+            ;;
+    esac
+done
+
+say ""
+
+# ---------------------------------------------------------------- ⑧ 最终报告
+say "--- ⑧ 结果 ---"
+FINAL_ERR=""
+if [ -n "$DPKG_BIN" ]; then
+    FINAL_ERR=$("$DPKG_BIN" --audit 2>&1)
+fi
+
 FINAL=$(list_broken "$STATUS")
 NFINAL=$(printf '%s\n' "$FINAL" | grep -c . 2>/dev/null)
 [ -z "$NFINAL" ] && NFINAL=0
 
-if [ "$NFINAL" = "0" ]; then
-    say "  ✓ 所有包状态正常"
-    say ""
+say "  移除的包: $REMOVED 个"
+say "  状态不正常的包: $NFINAL 个"
+if [ -n "$DPKG_BIN" ]; then
+    if [ -z "$FINAL_ERR" ]; then
+        say "  dpkg --audit: ✓ 干净"
+    else
+        say "  dpkg --audit: ⚠ 仍有报错"
+    fi
+fi
+say ""
+
+if [ -z "$FINAL_ERR" ] && [ "$NFINAL" = "0" ]; then
     say "=================================================="
     say " 修复完成 ✓"
     say ""
     say " 现在打开 Sileo 应该能正常用了。"
     say "=================================================="
-else
-    say "  ⚠ 还有 $NFINAL 个包状态不正常："
-    printf '%s\n' "$FINAL" | while IFS='	' read -r p st; do
-        say "      $p"
-        say "          $st"
-    done
+elif [ -n "$FINAL_ERR" ]; then
+    say "=================================================="
+    say " 还有解析错误没解决"
     say ""
+    say " 报错内容："
+    printf '%s\n' "$FINAL_ERR" | head -6 | while read -r line; do say "   $line"; done
+    say ""
+    say " 如果是关键包，只能重装越狱环境："
+    say "   Dopamine → Settings → Reinstall Jailbreak Environment"
+    say "=================================================="
+else
     say "=================================================="
     say " 部分完成 —— 已修的包不再阻塞 dpkg"
     say ""
-    say " 剩下的如果修不好，可以移除："
-    say "     sh remove-broken-pkg.sh              （列出）"
-    say "     sh remove-broken-pkg.sh <包名>       （预览）"
-    say "     sh remove-broken-pkg.sh <包名> --apply"
+    say " 剩下状态不正常的包："
+    printf '%s\n' "$FINAL" | while IFS='	' read -r p st; do
+        say "   · $p"
+        say "       $st"
+    done
+    say ""
+    say " 修不好可以移除：sh nuke-broken.sh"
     say "=================================================="
 fi
 say ""
-say "备份: $BACKUP"
+[ -n "$BACKUP" ] && say "备份: $BACKUP"
 say "日志: $LOG"
 say ""
 
