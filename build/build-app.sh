@@ -169,12 +169,16 @@ if [ -n "$EMBED" ] && [ -d "$EMBED/Frameworks/GeckoView.framework" ]; then
         warn "  嵌入包里没有 Reynard Helper.appex，引擎进程会缺失"
     fi
 
-    # GeckoShell.framework：我们的 Swift 封装层，现场编译
-    if sh "$(dirname "$0")/scripts/build-gecko-shell-framework.sh" \
-            "$EMBED" "$APP/Frameworks"; then
-        log "  ✓ GeckoShell.framework"
+    # GeckoShell.framework（我们的 Swift 封装层）由 gecko-shell 的 CI 编译，
+    # 已经包含在 embed-kit 的 Frameworks/ 里，这里随整个目录一起拷过来。
+    #
+    # 为什么不在本地编：.swiftmodule 不跨 Swift 编译器版本兼容。
+    # GeckoView.framework 是 Xcode 26.6 编的，而 dsh-ios 的 CI 是 Xcode 16.4，
+    # 本地 `import GeckoView` 必然失败。必须在同一工具链里编好。
+    if [ -d "$APP/Frameworks/GeckoShell.framework" ]; then
+        log "  ✓ GeckoShell.framework（来自 embed-kit）"
     else
-        warn "  GeckoShell.framework 编译失败，将走 Safari 兜底"
+        warn "  embed-kit 里没有 GeckoShell.framework，将走 Safari 兜底"
     fi
 
     # ptrace JIT helper：以 root 附着到 Gecko 引擎进程，给它开 JIT
