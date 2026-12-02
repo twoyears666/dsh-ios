@@ -93,6 +93,8 @@ is_critical() {
         diskdev-cmds|file-cmds|system-cmds|sed|grep|findutils) return 0 ;;
         ellekit|libhooker|substrate*|mobilesubstrate|preferenceloader) return 0 ;;
         libc*|launchctl|uikit*) return 0 ;;
+        cy+*) return 0 ;;   # 虚拟包（cy+cpu.arm64 / cy+kernel.darwin 等），
+                            # 由 cydia/firmware 提供，删了依赖解析会炸
         *)
             case "$1" in
                 *dpkg*|*apt*|*sileo*|*zebra*|*ellekit*|*substrate*) return 0 ;;
@@ -601,8 +603,22 @@ while [ "$ROUND" -le "$MAX_ROUNDS" ]; do
         break
     fi
 
+    # 区分两类输出：
+    #   dpkg: error: ...        → 致命，dpkg 无法工作（比如 status 解析失败）
+    #   The following packages… → 只是提示（缺 md5sums 之类），dpkg 照常工作
+    if ! printf '%s\n' "$ERR" | grep -q "^dpkg: error:"; then
+        say ""
+        say "  ℹ dpkg --audit 有提示，但**不是致命错误**"
+        say "     （dpkg 可以正常工作，这些只是建议重装的信息）"
+        say ""
+        printf '%s\n' "$ERR" | head -12 | while read -r line; do say "      $line"; done
+        say ""
+        say "  → 不影响使用，跳过"
+        break
+    fi
+
     say ""
-    say "  第 $ROUND 轮仍有报错："
+    say "  第 $ROUND 轮仍有**致命**报错："
     printf '%s\n' "$ERR" | head -6 | while read -r line; do say "      $line"; done
 
     # 从 "package 'xxx'" 里解析包名
@@ -688,19 +704,26 @@ say "  状态不正常的包: $NFINAL 个"
 if [ -n "$DPKG_BIN" ]; then
     if [ -z "$FINAL_ERR" ]; then
         say "  dpkg --audit: ✓ 干净"
+    elif printf '%s\n' "$FINAL_ERR" | grep -q "^dpkg: error:"; then
+        say "  dpkg --audit: ⚠ 仍有**致命**报错"
     else
-        say "  dpkg --audit: ⚠ 仍有报错"
+        say "  dpkg --audit: ✓ 只有提示（不影响使用）"
     fi
 fi
 say ""
 
-if [ -z "$FINAL_ERR" ] && [ "$NFINAL" = "0" ]; then
+FATAL_LEFT=0
+if [ -n "$FINAL_ERR" ] && printf '%s\n' "$FINAL_ERR" | grep -q "^dpkg: error:"; then
+    FATAL_LEFT=1
+fi
+
+if [ "$FATAL_LEFT" = "0" ] && [ "$NFINAL" = "0" ]; then
     say "=================================================="
     say " 修复完成 ✓"
     say ""
     say " 现在打开 Sileo 应该能正常用了。"
     say "=================================================="
-elif [ -n "$FINAL_ERR" ]; then
+elif [ "$FATAL_LEFT" = "1" ]; then
     say "=================================================="
     say " 还有解析错误没解决"
     say ""

@@ -240,12 +240,21 @@ fi
 say "--- 4. dpkg --audit ---"
 if [ -n "$DPKG_BIN" ]; then
     AUDIT=$("$DPKG_BIN" --audit 2>&1)
-    if [ -n "$AUDIT" ]; then
-        say "  ⚠ 报告："
-        printf '%s\n' "$AUDIT" | while read -r line; do say "      $line"; done
+    if [ -z "$AUDIT" ]; then
+        say "  ✓ 没有报告问题"
+    elif printf '%s\n' "$AUDIT" | grep -q "^dpkg: error:"; then
+        say "  ⚠ **致命错误**（dpkg 无法正常工作）："
+        printf '%s\n' "$AUDIT" | head -12 | while read -r line; do say "      $line"; done
+        say ""
+        say "  修复：sh fix-dpkg.sh"
         PROBLEMS=1
     else
-        say "  ✓ 没有报告问题"
+        say "  ℹ 有提示，但**不是致命错误**（dpkg 可以正常工作）："
+        printf '%s\n' "$AUDIT" | head -12 | while read -r line; do say "      $line"; done
+        say ""
+        say "  这些通常不影响使用。比如「missing the md5sums control file」"
+        say "  指的是虚拟包（cy+cpu.arm64 / cy+kernel.darwin 等）没有文件清单，"
+        say "  属正常现象 —— 它们是 cydia/firmware 提供的依赖占位包。"
     fi
 else
     say "  （没有 dpkg 可执行文件，跳过）"
