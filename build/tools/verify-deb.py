@@ -192,13 +192,16 @@ def main() -> int:
     #   · .dylib —— 只允许出现在 Applications/DSH.app/Frameworks/ 下，
     #     那是内嵌的 Gecko 引擎依赖（XUL + NSS + 图形库），不是 Node 插件
     print("\n[4] 原生模块检查")
-    GEO = "Applications/DSH.app/Frameworks/"
+    # 注意：members 的 key 是 lstrip("./") 之后的路径，
+    # 形如 "var/jb/Applications/DSH.app/Frameworks/..."，
+    # 所以用子串匹配而不是 startswith。
+    GEO = "/Applications/DSH.app/Frameworks/"
     forbidden = [n for n in names
                  if n.endswith((".node", ".so", ".dll"))]
     stray_dylib = [n for n in names
-                   if n.endswith(".dylib") and not n.startswith(GEO)]
+                   if n.endswith(".dylib") and GEO not in n]
     gecko_dylib = [n for n in names
-                   if n.endswith(".dylib") and n.startswith(GEO)]
+                   if n.endswith(".dylib") and GEO in n]
 
     if forbidden:
         errors += fail(f"发现 {len(forbidden)} 个不该有的原生模块:")
