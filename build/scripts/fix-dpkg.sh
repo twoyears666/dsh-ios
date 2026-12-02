@@ -67,7 +67,11 @@ say() {
 }
 
 find_dpkg_root() {
-    for d in /var/jb/var/lib/dpkg /var/lib/dpkg; do
+    # rootless 的 dpkg 数据库有两种布局，都要试：
+    #   /var/jb/Library/dpkg      ← Dopamine 等（dpkg 报错信息里就是这个）
+    #   /var/jb/var/lib/dpkg      ← 另一种 rootless 布局
+    # 再退到 rootful 的 /var/lib/dpkg
+    for d in /var/jb/Library/dpkg /var/jb/var/lib/dpkg /var/lib/dpkg /Library/dpkg; do
         [ -d "$d" ] && { printf '%s\n' "$d"; return 0; }
     done
     return 1
@@ -187,6 +191,104 @@ if [ ! -f "$STATUS" ]; then
         say ""
         exit 1
     fi
+fi
+
+# ---------------------------------------------------------------- ①b 解析修复
+#
+# dpkg 读不进 status 文件时，连 --audit 都会失败，什么操作都做不了。
+# 最常见的解析错误：
+#
+#   'Config-Version' field present for package with inappropriate 'Status' field
+#
+# 原因：Config-Version 只允许出现在 half-configured / unpacked 状态的包里。
+# 如果某个包被标成 install ok installed 却还留着 Config-Version，
+# dpkg 会直接拒绝解析整个文件。
+#
+# 修法：把这类多余的 Config-Version 行删掉。
+say "--- ①b 检查 status 能否被解析 ---"
+
+CV_BAD=$(awk '
+    BEGIN { RS = "" }
+    {
+        n = split($0, L, "\n")
+        pkg = ""; st = ""; hascv = 0
+        for (i = 1; i <= n; i++) {
+            if (L[i] ~ /^Package: /) pkg = substr(L[i], 10)
+            if (L[i] ~ /^Status: /)  st  = substr(L[i], 9)
+            if (L[i] ~ /^Config-Version: /) hascv = 1
+        }
+        if (hascv && st !~ /half-configured/ && st !~ /unpacked/) {
+            printf "%s\t%s\n", pkg, st
+        }
+    }' "$STATUS" 2>/dev/null)
+
+if [ -n "$CV_BAD" ]; then
+    say "  ⚠ 发现 Config-Version 与 Status 不匹配的包（dpkg 会解析失败）："
+    printf '%s\n' "$CV_BAD" | while IFS='	' read -r p st; do
+        say "      $p"
+        say "          Status: $st"
+    done
+    say ""
+    say "  这些包的状态不是 half-configured/unpacked，不该有 Config-Version。"
+    say "  多余的 Config-Version 会让 dpkg 拒绝解析整个 status 文件 ——"
+    say "  这就是 Sileo 完全用不了的原因。"
+    say ""
+
+    if [ "$DRY" = "1" ]; then
+        say "  [dry-run] 会删掉以上包里的 Config-Version 行"
+        say ""
+    else
+        CV_BACKUP="$STATUS.bak.cv.$(date '+%Y%m%d-%H%M%S')"
+        if cp -p "$STATUS" "$CV_BACKUP" 2>/dev/null; then
+            say "  ✓ 备份 → $CV_BACKUP"
+        else
+            say "  ✗ 备份失败，中止"
+            exit 1
+        fi
+
+        CVTMP="$STATUS.cv.$$"
+        awk '
+            BEGIN { RS = ""; ORS = "\n\n" }
+            {
+                n = split($0, L, "\n")
+                st = ""
+                for (i = 1; i <= n; i++) {
+                    if (L[i] ~ /^Status: /) st = substr(L[i], 9)
+                }
+                allowed = (st ~ /half-configured/ || st ~ /unpacked/)
+                out = ""
+                for (i = 1; i <= n; i++) {
+                    if (!allowed && L[i] ~ /^Config-Version: /) continue
+                    out = out (out == "" ? "" : "\n") L[i]
+                }
+                print out
+            }' "$STATUS" >"$CVTMP" 2>/dev/null
+
+        OLDN=$(grep -c '^Package: ' "$STATUS" 2>/dev/null); [ -z "$OLDN" ] && OLDN=0
+        NEWN=$(grep -c '^Package: ' "$CVTMP" 2>/dev/null); [ -z "$NEWN" ] && NEWN=0
+        say "  包数量: $OLDN → $NEWN"
+
+        if [ -s "$CVTMP" ] && [ "$OLDN" = "$NEWN" ]; then
+            if mv "$CVTMP" "$STATUS" 2>/dev/null; then
+                chmod 644 "$STATUS" 2>/dev/null || true
+                chown 0:0 "$STATUS" 2>/dev/null || true
+                say "  ✓ 已删除多余的 Config-Version"
+            else
+                say "  ✗ 替换失败，从备份恢复"
+                cp -p "$CV_BACKUP" "$STATUS" 2>/dev/null || true
+                rm -f "$CVTMP" 2>/dev/null || true
+                exit 1
+            fi
+        else
+            say "  ✗ 校验失败（空文件或包数变化），中止（原文件未动）"
+            rm -f "$CVTMP" 2>/dev/null || true
+            exit 1
+        fi
+        say ""
+    fi
+else
+    say "  ✓ 没有 Config-Version 冲突"
+    say ""
 fi
 
 # ---------------------------------------------------------------- ② 定位坏包

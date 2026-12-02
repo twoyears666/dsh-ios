@@ -42,7 +42,11 @@ say() {
 # 返回 dpkg 数据库根目录。优先 rootless（/var/jb），再 rootful。
 # 即使目录里缺 status，也返回它 —— 让调用方报告具体缺什么。
 find_dpkg_root() {
-    for d in /var/jb/var/lib/dpkg /var/lib/dpkg; do
+    # rootless 的 dpkg 数据库有两种布局，都要试：
+    #   /var/jb/Library/dpkg      ← Dopamine 等（dpkg 报错信息里就是这个）
+    #   /var/jb/var/lib/dpkg      ← 另一种 rootless 布局
+    # 再退到 rootful 的 /var/lib/dpkg
+    for d in /var/jb/Library/dpkg /var/jb/var/lib/dpkg /var/lib/dpkg /Library/dpkg; do
         [ -d "$d" ] && { printf '%s\n' "$d"; return 0; }
     done
     return 1
