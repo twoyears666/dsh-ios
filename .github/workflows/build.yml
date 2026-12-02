@@ -4,6 +4,15 @@ on:
   push:
     branches: [main]
     tags: ['v*']
+    # 这些文件不参与 deb 构建，改了没必要重新打包
+    # （注意：build/payload/DEBIAN/* 和 build/scripts/verify-payload.sh
+    #   是参与构建的，不能列在这里）
+    paths-ignore:
+      - 'docs/**'
+      - '*.md'
+      - 'build/scripts/check-dpkg.sh'
+      - 'build/scripts/fix-dpkg.sh'
+      - 'build/scripts/remove-broken-pkg.sh'
   pull_request:
     branches: [main]
   workflow_dispatch:
