@@ -130,6 +130,20 @@ typedef const char *(*DSHVersionFn)(void);
 + (void)enableJITForChildPID:(int32_t)pid {
     if (pid <= 0) return;
 
+    // 去重：同一个 pid 只 attach 一次。
+    // Gecko 会为 gpu/tab/rdd 各起一个子进程，而且页面重载时还会再起，
+    // 同一个 pid 收到多次通知时重复 spawn ptrace helper 只会互相干扰。
+    static NSMutableSet<NSNumber *> *attached = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ attached = [NSMutableSet set]; });
+    @synchronized (attached) {
+        if ([attached containsObject:@(pid)]) {
+            DSHAppendLog(@"[gecko] pid=%d 已经开过 JIT，跳过", pid);
+            return;
+        }
+        [attached addObject:@(pid)];
+    }
+
     NSFileManager *fm = [NSFileManager defaultManager];
     NSString *bundlePath = [[NSBundle mainBundle] bundlePath];
     NSString *helper = nil;
@@ -144,6 +158,11 @@ typedef const char *(*DSHVersionFn)(void);
     }
 
     DSHAppendLog(@"[gecko] 准备给子进程 pid=%d 开 JIT（helper=%@）", pid, helper.lastPathComponent);
+    // 确认这个 pid 现在真的存在，且确实是我们 bundle 里的引擎进程
+    if (kill(pid, 0) != 0) {
+        DSHAppendLog(@"[gecko] ✗ pid=%d 已经不存在了（通知到处理之间就退出了），跳过", pid);
+        return;
+    }
     int rc = DSH_spawnRoot(helper, @[ [NSString stringWithFormat:@"%d", pid] ]);
     if (rc == 0) {
         DSHAppendLog(@"[gecko] ✓ ptrace_jit 已启动 pid=%d", pid);
