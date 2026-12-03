@@ -47,14 +47,6 @@ static void DSHResetLog(void) {
     [@"" writeToFile:path atomically:NO encoding:NSUTF8StringEncoding error:NULL];
 }
 
-void DSHAppendLog(NSString *fmt, ...) {
-    va_list ap;
-    va_start(ap, fmt);
-    NSString *msg = [[NSString alloc] initWithFormat:fmt arguments:ap];
-    va_end(ap);
-    DSHLog(@"%@", msg);
-}
-
 static void DSHLog(NSString *fmt, ...) {
     static NSDateFormatter *df = nil;
     static dispatch_once_t once;
@@ -77,6 +69,14 @@ static void DSHLog(NSString *fmt, ...) {
     if (!fh) { [data writeToFile:path atomically:NO]; return; }
     @try { [fh seekToEndOfFile]; [fh writeData:data]; } @catch (NSException *e) {}
     [fh closeFile];
+}
+
+void DSHAppendLog(NSString *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    NSString *msg = [[NSString alloc] initWithFormat:fmt arguments:ap];
+    va_end(ap);
+    DSHLog(@"%@", msg);
 }
 
 #pragma mark - 探活（只认 2xx/3xx，401 不算就绪）
