@@ -354,6 +354,34 @@ static NSInteger DSHProbeStatus(void) {
     return t;
 }
 
+/// Gecko 呈现后延迟检查渲染进程在不在。
+///
+/// Gecko 的网页渲染跑在独立子进程（Reynard Helper.appex）里。
+/// 如果那个进程起不来，主进程一切正常但界面永远白屏 ——
+/// 日志里也不会有「子进程启动」，光看日志很容易误判成渲染问题。
+- (void)checkGeckoChildProcess {
+    NSArray *procs = [DSHProc allProcesses];
+    NSMutableArray *hits = [NSMutableArray array];
+    for (NSDictionary *p in procs) {
+        NSString *name = p[@"name"] ?: @"";
+        NSString *path = p[@"path"] ?: @"";
+        if ([name containsString:@"Reynard"] ||
+            [name containsString:@"Helper"] ||
+            [path containsString:@"Reynard Helper"]) {
+            [hits addObject:[NSString stringWithFormat:@"%@(pid=%@)", name, p[@"pid"] ?: @"?"]];
+        }
+    }
+    if (hits.count > 0) {
+        DSHLog(@"[gecko] 渲染进程在跑: %@", [hits componentsJoinedByString:@", "]);
+    } else {
+        DSHLog(@"[gecko] ✗✗ 找不到渲染进程（Reynard Helper）—— 这就是白屏的原因");
+        DSHLog(@"[gecko]    可能原因：");
+        DSHLog(@"[gecko]    1. appex 没注册 → 重装 deb（postinst 会 pluginkit -a）");
+        DSHLog(@"[gecko]    2. appex 签名/entitlement 不对");
+        DSHLog(@"[gecko]    3. 需要重启 SpringBoard 让 pluginkit 生效");
+    }
+}
+
 - (void)poll {
     if (self.presented) { return; }   // 已经渲染了，别再探测
     self.tries += 1;
@@ -368,7 +396,12 @@ static NSInteger DSHProbeStatus(void) {
         //   3) Reynard 原版（reynard:// scheme）
         //   4) SFSafariViewController（系统 Safari 兜底）
         // WKWebView 在本设备不可用（手签 App 起不了 WebContent XPC）。
-        if ([self presentEmbeddedGecko]) return;
+        if ([self presentEmbeddedGecko]) {
+            // 10 秒后确认渲染进程起来了没有
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(10 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{ [self checkGeckoChildProcess]; });
+            return;
+        }
         if ([self openInGeckoShell]) return;
         if ([self openInReynard]) return;
         DSHLog(@"内核就绪，present SFSafariViewController");

@@ -159,6 +159,22 @@ if [ -d "$APP" ]; then
     fi
     chown -R 501:501 "$APP" 2>/dev/null || true
     command -v uicache >/dev/null 2>&1 && uicache -p "$APP" 2>/dev/null || true
+
+    # 注册 Gecko 引擎扩展。
+    # Gecko 的渲染进程是作为 app extension 通过 XPC 拉起的 ——
+    # iOS 必须先在 pluginkit 里认识它，否则子进程永远起不来。
+    # 症状：主进程正常、日志里没有「子进程启动」、界面白屏。
+    # dpkg 装到 /var/jb/Applications 的 App，系统不会自动注册其 PlugIns，
+    # 必须手动 pluginkit -a。
+    if [ -d "$APP/PlugIns/Reynard Helper.appex" ]; then
+        if command -v pluginkit >/dev/null 2>&1; then
+            pluginkit -a "$APP/PlugIns/Reynard Helper.appex" 2>/dev/null \
+                && echo "已注册 Gecko 引擎扩展" \
+                || echo "pluginkit 注册失败（可能需重启 SpringBoard）"
+        else
+            echo "没有 pluginkit 命令，跳过扩展注册"
+        fi
+    fi
 fi
 
 # ---------------------------------------------------------------- 5. launchd
