@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Vision and tool calling",
+    "description": "Reference for image input and custom function tools: supports_images and image_url content blocks, tool_calls and role=tool round trips with matching tool_call_id, Responses and Anthropic pairings, and the built-in generate_images/edit_images tools. Includes three copy-only request examples; open the bundle details in Plugins to read the full document. This bundle makes no requests and registers no tools."
+  }
+}

@@ -6,6 +6,12 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+/// 往 minimal.log 追加一行。
+/// DSHLog 是 DSHApp.m 里的 static 函数，别的文件用不了；
+/// 但 Gecko 的 JIT 流程在 DSHGecko.m 里，它的输出必须能看到 ——
+/// NSLog 只进系统日志，用户拿不到。所以开这个口子。
+void DSHAppendLog(NSString *fmt, ...);
+
 @interface DSHAppDelegate : UIResponder <UIApplicationDelegate>
 @end
 

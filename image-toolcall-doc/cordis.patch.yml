@@ -1,0 +1,3 @@
+- insert:
+    - id: dsh-image-toolcall-doc
+      name: '@local/dsh-image-toolcall-doc'

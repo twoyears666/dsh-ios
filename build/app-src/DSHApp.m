@@ -47,6 +47,14 @@ static void DSHResetLog(void) {
     [@"" writeToFile:path atomically:NO encoding:NSUTF8StringEncoding error:NULL];
 }
 
+void DSHAppendLog(NSString *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    NSString *msg = [[NSString alloc] initWithFormat:fmt arguments:ap];
+    va_end(ap);
+    DSHLog(@"%@", msg);
+}
+
 static void DSHLog(NSString *fmt, ...) {
     static NSDateFormatter *df = nil;
     static dispatch_once_t once;
@@ -95,6 +103,8 @@ static NSInteger DSHProbeStatus(void) {
 @property (nonatomic, strong) SFSafariViewController *safari;
 @property (nonatomic, assign) NSInteger tries;
 @property (nonatomic, assign) BOOL starting;
+// 已经呈现过渲染视图 —— 防止 poll 继续跑导致重复 present
+@property (nonatomic, assign) BOOL presented;
 // 诊断用：spawn 的结果，失败时直接显示到屏幕上
 @property (nonatomic, assign) int spawnRC;
 @property (nonatomic, assign) pid_t spawnPID;
@@ -215,6 +225,25 @@ static NSInteger DSHProbeStatus(void) {
         [args addObjectsFromArray:@[ @"--expose-internals", binJS,
                                      @"web", @"--no-open", @"--port", kPort ]];
 
+        // kernelEnv 里 TMPDIR 指向 cache/tmp，但没人创建 ——
+        // dsh-spill-local 启动时要 mkdtemp，目录不存在会 ENOENT，
+        // 导致 "1 entry did not activate"。
+        NSFileManager *fm = [NSFileManager defaultManager];
+        NSArray *needDirs = @[
+            @"cache", @"cache/tmp", @"cache/pnpm", @"cache/pnpm-data",
+            @"cache/pnpm-cache", @"cache/pnpm/store", @"cache/npm-cache",
+            @"config", @"data", @"logs", @"workspaces",
+        ];
+        for (NSString *sub in needDirs) {
+            NSString *full = [kDataRoot stringByAppendingPathComponent:sub];
+            if (![fm fileExistsAtPath:full]) {
+                [fm createDirectoryAtPath:full
+                    withIntermediateDirectories:YES
+                                     attributes:nil
+                                          error:NULL];
+            }
+        }
+
         NSString *logPath = [kDataRoot stringByAppendingPathComponent:@"logs/app-spawn.log"];
         pid_t pid = 0;
         int rc = [DSHShell spawnDetached:node args:args logPath:logPath
@@ -326,10 +355,12 @@ static NSInteger DSHProbeStatus(void) {
 }
 
 - (void)poll {
+    if (self.presented) { return; }   // 已经渲染了，别再探测
     self.tries += 1;
     NSInteger code = DSHProbeStatus();
     DSHLog(@"探测 #%ld → HTTP %ld", (long)self.tries, (long)code);
     if (code >= 200 && code < 400) {
+        self.presented = YES;
         // 渲染路径优先级：
         //   1) 内嵌 Gecko（GeckoShell.framework + Reynard Helper.appex）
         //      —— 这是目标形态：一个 App，Gecko 作为 framework 在里面

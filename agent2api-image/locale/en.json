@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Agent2Api images",
+    "description": "Generates images and edits reference images through the local Agent2Api gateway using DSH's current provider key by default (no separate setup needed). Ask for a picture in chat and the model calls image_generate; image_models lists image models the current key may use. The current chat model cannot generate images, so omitting `model` lets the gateway pick the image model (hy-image-3.5). Results are saved as files in the session directory and returned for viewing when the deployment permits images. Reference-image editing accepts local PNG/JPEG/WebP files, http(s) links, and gateway temporary links, up to 16 images, with no mask, so the prompt must say what to keep and what to change. Generation may consume quota and is never retried."
+  }
+}

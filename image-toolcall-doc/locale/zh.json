@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "看图与工具调用",
+    "description": "看图与工具调用的协议参考：说明 supports_images 与 image_url 内容块、tool_calls 与 role=tool 的回传配对（tool_call_id 必须对应）、Responses 与 Anthropic 的配对格式，以及内置 generate_images / edit_images 工具。含三段仅供复制的请求示例；在「插件」页打开本插件详情即可阅读全文。本插件不发起请求、不注册工具。"
+  }
+}

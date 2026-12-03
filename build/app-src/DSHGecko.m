@@ -2,6 +2,8 @@
 //  DSHGecko.m
 //
 #import "DSHGecko.h"
+#import "DSHApp.h"
+#import <string.h>
 #import <dlfcn.h>
 #import <spawn.h>
 #import <sys/wait.h>
@@ -136,12 +138,19 @@ typedef const char *(*DSHVersionFn)(void);
         if ([fm fileExistsAtPath:candidate]) { helper = candidate; break; }
     }
     if (helper == nil) {
-        NSLog(@"[gecko] 找不到 ptrace_jit helper，JIT 无法开启（Gecko 会退回解释器模式）");
+        DSHAppendLog(@"[gecko] ✗ 找不到 ptrace_jit helper —— JIT 开不了，"
+                      "Gecko 会退回解释器模式（渲染极慢甚至白屏）");
         return;
     }
 
+    DSHAppendLog(@"[gecko] 准备给子进程 pid=%d 开 JIT（helper=%@）", pid, helper.lastPathComponent);
     int rc = DSH_spawnRoot(helper, @[ [NSString stringWithFormat:@"%d", pid] ]);
-    NSLog(@"[gecko] ptrace_jit %@ pid=%d → rc=%d", helper.lastPathComponent, pid, rc);
+    if (rc == 0) {
+        DSHAppendLog(@"[gecko] ✓ ptrace_jit 已启动 pid=%d", pid);
+    } else {
+        DSHAppendLog(@"[gecko] ✗ ptrace_jit 启动失败 rc=%d (%s) —— "
+                      "Gecko 将跑在解释器模式", rc, strerror(rc));
+    }
 }
 
 + (void)startObservingGeckoChildProcesses {
@@ -156,7 +165,7 @@ typedef const char *(*DSHVersionFn)(void);
                 usingBlock:^(NSNotification *note) {
         NSNumber *pidNum = note.userInfo[@"pid"];
         NSString *type = note.userInfo[@"processType"];
-        NSLog(@"[gecko] 子进程启动 pid=%@ type=%@", pidNum, type);
+        DSHAppendLog(@"[gecko] 子进程启动 pid=%@ type=%@", pidNum, type ?: @"?");
         if (pidNum != nil) [self enableJITForChildPID:pidNum.intValue];
     }];
 }
@@ -167,11 +176,11 @@ typedef const char *(*DSHVersionFn)(void);
     Class cls = NSClassFromString(@"GSHShell");
     SEL sel = NSSelectorFromString(@"makeViewControllerWithURL:");
     if (cls == nil || ![cls respondsToSelector:sel]) {
-        NSLog(@"[gecko] GSHShell 不支持 makeViewControllerWithURL:");
+        DSHAppendLog(@"[gecko] ✗ GSHShell 不支持 makeViewControllerWithURL:");
         return nil;
     }
 
-    NSLog(@"[gecko] 创建 Gecko 视图控制器: %@", url);
+    DSHAppendLog(@"[gecko] 创建 Gecko 视图控制器: %@", url);
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Warc-performSelector-leaks"
     id vc = [cls performSelector:sel withObject:url];

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Agent2Api 生图",
+    "description": "用 DSH 当前 provider 的 Key 直接调用本机 Agent2Api 网关生成图片、做参考图编辑，通常无需单独配置。对话里说“画一张……”模型会调用 image_generate；image_models 列出当前 Key 可用的图片模型。当前对话模型不支持生图，省略 model 时网关会自动选图片模型（hy-image-3.5）。结果保存为会话目录中的文件并在部署允许时内嵌显示。参考图支持本地 PNG/JPEG/WebP、http(s) 链接与网关临时链接，最多 16 张，没有遮罩，需在提示词中说明保留与修改范围。生图可能消耗额度且从不自动重试。"
+  }
+}

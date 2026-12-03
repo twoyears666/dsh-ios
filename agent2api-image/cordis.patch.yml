@@ -1,0 +1,3 @@
+- insert:
+    - id: dsh-agent2api-image
+      name: '@local/dsh-agent2api-image'
