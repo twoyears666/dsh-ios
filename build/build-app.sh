@@ -229,10 +229,19 @@ if command -v ldid >/dev/null 2>&1; then
     if [ "$GECKO_EMBEDDED" = true ]; then
         # 嵌入的**每一个** Mach-O 都要单独签，否则 dlopen / 扩展启动会被拒。
         # Gecko 的 Frameworks 里有 XUL + 十几个 dylib，全都要签。
+        # 注意：必须用 -print0 + read -d ''，不能用 `for x in $(find ...)`。
+        # appex 的可执行文件叫 "Reynard Helper"（**带空格**），
+        # 命令替换会被 shell 按空格拆成两个词，ldid 拿到不存在的路径，
+        # 失败又被 2>/dev/null 吞掉 —— 结果就是 appex 完全没签名，
+        # iOS 拒绝启动扩展，Gecko 渲染进程起不来，界面白屏。
         signed=0
-        for bin in $(find "$APP/Frameworks" "$APP/PlugIns" -type f \
-                     \( -name "*.dylib" -o -name "XUL" -o -name "GeckoShell" \
-                        -o -name "GeckoView" -o -name "Reynard Helper" \) 2>/dev/null); do
+        failed=0
+        BINLIST="$SRC/.gecko-bins.$$"
+        find "$APP/Frameworks" "$APP/PlugIns" -type f \
+             \( -name "*.dylib" -o -name "XUL" -o -name "GeckoShell" \
+                -o -name "GeckoView" -o -name "Reynard Helper" \) \
+             -print0 >"$BINLIST" 2>/dev/null
+        while IFS= read -r -d '' bin; do
             case "$bin" in
                 *"Reynard Helper"*) ent="$GSRC/appex.entitlements" ;;
                 *)                  ent="$SRC/entitlements.plist" ;;
@@ -240,10 +249,13 @@ if command -v ldid >/dev/null 2>&1; then
             if ldid -S"$ent" "$bin" 2>/dev/null; then
                 signed=$((signed+1))
             else
-                warn "  ldid 失败: $(basename "$bin")"
+                failed=$((failed+1))
+                warn "  ldid 失败: $bin"
             fi
-        done
+        done < "$BINLIST"
+        rm -f "$BINLIST" 2>/dev/null || true
         log "  ✅ 已伪签 $signed 个 Gecko 组件"
+        [ "$failed" != "0" ] && warn "  ⚠ $failed 个签名失败"
 
         if [ -f "$APP/jb_ptrace_jit" ]; then
             ldid -S"$GSRC/jit_helper.entitlements" "$APP/jb_ptrace_jit" \

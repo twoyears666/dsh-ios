@@ -385,6 +385,35 @@ jobs:
               chmod 755 "$JB/Applications/DSH.app/DSH"
           fi
 
+          # App bundle 里所有可执行文件都要恢复 755。
+          # actions/upload-artifact 不保留权限位，只有这里显式 chmod 的
+          # 才会有可执行位 —— 漏掉哪个，哪个就装到设备上跑不起来。
+          # 特别是 appex（名字带空格，之前一直漏）：
+          # 没有 x 位 + 没签名 → iOS 拒绝启动扩展 → Gecko 渲染进程缺失 → 白屏。
+          APP_DIR="$JB/Applications/DSH.app"
+          chmod 755 "$APP_DIR/jb_ptrace_jit" 2>/dev/null || true
+          chmod 755 "$APP_DIR/PlugIns/Reynard Helper.appex/Reynard Helper" 2>/dev/null || true
+          chmod 755 "$APP_DIR/Frameworks/XUL" 2>/dev/null || true
+          chmod 755 "$APP_DIR/Frameworks/GeckoView.framework/GeckoView" 2>/dev/null || true
+          chmod 755 "$APP_DIR/Frameworks/GeckoShell.framework/GeckoShell" 2>/dev/null || true
+          for _d in "$APP_DIR/Frameworks/"*.dylib; do
+              [ -f "$_d" ] && chmod 755 "$_d" 2>/dev/null || true
+          done
+          echo "=== App bundle 可执行文件权限 ==="
+          find "$APP_DIR" -maxdepth 4 -type f -perm -u+x 2>/dev/null | sed 's|^|  |' | head -20
+          # 签名状态：用魔数判断，不依赖 ldid（package job 是 Linux，没 ldid）
+          # CSMAGIC_EMBEDDED_SIGNATURE = 0xfade0cc0
+          echo "=== appex 签名状态 ==="
+          _s="$APP_DIR/PlugIns/Reynard Helper.appex/Reynard Helper"
+          if [ -f "$_s" ]; then
+              if grep -qa $'\xfa\xde\x0c\xc0' "$_s"; then
+                  echo "  ✅ appex 有签名"
+              else
+                  echo "  ❌ appex 没有签名 —— 扩展启动会被拒"
+                  exit 1
+              fi
+          fi
+
           # entitlements 供设备端 ldid 补签（运行时和 App 各一份）
           install -m 644 build/app-src/entitlements.plist "$JB/usr/lib/dsh/entitlements.plist"
           if [ -d "$JB/Applications/DSH.app" ]; then
