@@ -105,6 +105,8 @@ static NSInteger DSHProbeStatus(void) {
 @property (nonatomic, assign) BOOL starting;
 // 已经呈现过渲染视图 —— 防止 poll 继续跑导致重复 present
 @property (nonatomic, assign) BOOL presented;
+// 复用了旧内核但探测一直失败时，强制重开一次（只做一次，避免死循环）
+@property (nonatomic, assign) BOOL retriedKernel;
 // 诊断用：spawn 的结果，失败时直接显示到屏幕上
 @property (nonatomic, assign) int spawnRC;
 @property (nonatomic, assign) pid_t spawnPID;
@@ -191,8 +193,31 @@ static NSInteger DSHProbeStatus(void) {
                    dispatch_get_main_queue(), ^{ self.starting = NO; });
 
     NSString *installed = [self installedVersion];
+
+    // ── 内核检测（每一步都记日志，出问题能一眼看出卡在哪）──
     pid_t running = [DSHProc kernelPid];
-    BOOL alive = (running > 0) && (kill(running, 0) == 0);
+    DSHLog(@"内核检测: pidfile=%d", running);
+    if (running <= 0) {
+        DSHLog(@"内核检测: pidfile 里没有记录 → 需要启动");
+    } else {
+        BOOL alive = (kill(running, 0) == 0);
+        DSHLog(@"内核检测: pid=%d 存活=%@", running, alive ? @"是" : @"否");
+        if (alive) {
+            // 光看 kill(pid,0) 不够 —— PID 会被系统回收再分配给别的进程，
+            // 那时它「活着」但不是我们的内核。必须核对可执行路径。
+            BOOL mine = [DSHProc isKernelPid:running];
+            DSHLog(@"内核检测: pid=%d 是不是我们的内核=%@", running, mine ? @"是" : @"否");
+            if (!mine) {
+                DSHLog(@"内核检测: PID 已被别的进程复用（过期 pidfile）→ 当作没有内核");
+                running = 0;
+            }
+        } else {
+            DSHLog(@"内核检测: 进程已退出（过期 pidfile）→ 当作没有内核");
+            running = 0;
+        }
+    }
+
+    BOOL alive = (running > 0);
     if (alive) {
         NSString *runningVer = [DSHProc recordedKernelVersion];
         if (installed.length > 0 && [runningVer isEqualToString:installed]) {
@@ -419,6 +444,23 @@ static NSInteger DSHProbeStatus(void) {
         [self presentSafari];
         return;
     }
+    // 复用了「看起来活着」的内核，但 30 秒都探测不到 ——
+    // 说明那个进程已经不是能用的内核了（内部卡死、端口没监听等）。
+    // 强制清掉重开一次，而不是干等到 100 次。
+    if (self.tries == 20 && !self.retriedKernel) {
+        self.retriedKernel = YES;
+        DSHLog(@"探测 20 次仍失败，强制重开内核（不复用）");
+        self.tries = 0;
+        self.starting = NO;
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            [DSHProc killAllKernelsWait:3];
+        });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{ [self startKernel]; });
+        self.status.text = @"内核无响应，正在重开…";
+        return;
+    }
+
     if (self.tries > 100) {
         self.status.text = [self diagnosticText:code];
         return;

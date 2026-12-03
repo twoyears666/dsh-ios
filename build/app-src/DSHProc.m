@@ -156,9 +156,14 @@ static NSString *const kKernelPidFile = @"/var/mobile/Media/deepseek-harness/con
     }
     NSString *path = DSHExecutablePath(pid);
     if (path.length == 0) return NO;
+    // node 已经挪进 App bundle（DSH.app/runtime/node），
+    // 只认旧路径的话会把真内核判成「不是内核」，
+    // 于是 kill 不掉、也判不出它还活着。
     return [path containsString:@"/dsh/"]
         || [path containsString:@"dsh/bin/node"]
-        || [path containsString:@"/var/jb/usr/bin/dsh"];
+        || [path containsString:@"/var/jb/usr/bin/dsh"]
+        || [path containsString:@"DSH.app/runtime/node"]
+        || [path containsString:@"runtime/node"];
 }
 
 static NSMutableSet<NSNumber *> *gSpawnedPids(void) {
