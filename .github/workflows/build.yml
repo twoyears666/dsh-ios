@@ -82,12 +82,23 @@ jobs:
       - name: 安装 ldid
         run: brew install ldid || echo "(ldid 安装失败，postinst 会补签)"
 
-      # Gecko 渲染层由 gecko-shell 仓库的 CI 产出，发布在它的 release（tag: embed-kit）。
+      # Gecko 渲染层由 gecko-shell 仓库的 CI 产出，发布在它的 release。
+      #
+      # 当前用 **embed-kit-legacy**：那是 gecko-shell 的 legacy-no-gs-jit
+      # 分支的产物，不含框架侧的 JIT attach —— dsh 现在还在用自己的
+      # DSHGecko.m 实现 JIT，两边同时 attach 会互相干扰。
+      #
+      # 迁移步骤（等 dsh 稳定后）：
+      #   1. dsh 删掉 startObservingGeckoChildProcesses / enableJITForChildPID
+      #   2. bootstrapWithArgc:argv: 里改成 dlsym("gsh_enable_jit") 并调用
+      #      （或者什么都不做 —— main 分支的框架默认就开）
+      #   3. 这里的 tag 改回 embed-kit
+      #   4. 删掉 gecko-shell 的 legacy-no-gs-jit 分支和 embed-kit-legacy release
       # 拿不到就跳过 —— dsh 会降级到 Safari 兜底，不会因为渲染器缺失而构建失败。
       - name: 下载 Gecko 嵌入包
         run: |
           mkdir -p build/embed
-          URL="https://github.com/twoyears666/gecko-shell/releases/download/embed-kit/embed-kit.zip"
+          URL="https://github.com/twoyears666/gecko-shell/releases/download/embed-kit-legacy/embed-kit.zip"
           if curl -sSL --retry 3 --fail -o /tmp/embed-kit.zip "$URL"; then
             unzip -q -o /tmp/embed-kit.zip -d build/embed
             echo "=== 嵌入包内容 ==="
