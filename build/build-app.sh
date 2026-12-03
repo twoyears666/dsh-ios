@@ -166,6 +166,28 @@ if [ -n "$EMBED" ] && [ -d "$EMBED/Frameworks/GeckoView.framework" ]; then
     if [ -d "$EMBED/PlugIns/Reynard Helper.appex" ]; then
         cp -R "$EMBED/PlugIns/." "$APP/PlugIns/" \
             && log "  ✓ Reynard Helper.appex（Gecko 引擎进程）"
+
+        # appex 的 CFBundleIdentifier 必须**以宿主 App 的 bundle id 为前缀**，
+        # 否则 iOS 拒绝注册/启动扩展 —— 表现就是 Gecko 渲染进程起不来、白屏。
+        #
+        # 上游 Reynard 的 appex 叫 com.minh-ton.Reynard.Helper，
+        # 我们的 App 是 com.twoyears.dsh，前缀对不上。
+        # Gecko 是按路径找 appex（PlugIns/Reynard Helper.appex）并把 appex
+        # 自己的 CFBundleIdentifier 传给 NSExtension 的，所以改名安全。
+        APPEX_PLIST="$APP/PlugIns/Reynard Helper.appex/Info.plist"
+        HOST_ID=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" \
+                  "$SRC/Info.plist" 2>/dev/null)
+        if [ -n "$HOST_ID" ] && [ -f "$APPEX_PLIST" ]; then
+            OLD_ID=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" \
+                     "$APPEX_PLIST" 2>/dev/null)
+            if [ "$OLD_ID" != "$HOST_ID.Helper" ]; then
+                /usr/libexec/PlistBuddy \
+                    -c "Set :CFBundleIdentifier $HOST_ID.Helper" \
+                    "$APPEX_PLIST" 2>/dev/null \
+                    && log "  ✓ appex bundle id: $OLD_ID → $HOST_ID.Helper" \
+                    || warn "  appex bundle id 改写失败"
+            fi
+        fi
     else
         warn "  嵌入包里没有 Reynard Helper.appex，引擎进程会缺失"
     fi

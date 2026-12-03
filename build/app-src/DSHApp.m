@@ -360,6 +360,15 @@ static NSInteger DSHProbeStatus(void) {
 /// 如果那个进程起不来，主进程一切正常但界面永远白屏 ——
 /// 日志里也不会有「子进程启动」，光看日志很容易误判成渲染问题。
 - (void)checkGeckoChildProcess {
+    // 先把 appex 本身的状态打出来 —— 扩展不存在的话后面全是白费
+    NSString *appex = [[[NSBundle mainBundle] bundlePath]
+        stringByAppendingPathComponent:@"PlugIns/Reynard Helper.appex"];
+    NSString *exe = [appex stringByAppendingPathComponent:@"Reynard Helper"];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    DSHLog(@"[gecko] appex 检查: 目录=%@ 可执行=%@",
+           [fm fileExistsAtPath:appex] ? @"有" : @"无",
+           [fm isExecutableFileAtPath:exe] ? @"是" : @"否");
+
     NSArray *procs = [DSHProc allProcesses];
     NSMutableArray *hits = [NSMutableArray array];
     for (NSDictionary *p in procs) {
@@ -397,8 +406,10 @@ static NSInteger DSHProbeStatus(void) {
         //   4) SFSafariViewController（系统 Safari 兜底）
         // WKWebView 在本设备不可用（手签 App 起不了 WebContent XPC）。
         if ([self presentEmbeddedGecko]) {
-            // 10 秒后确认渲染进程起来了没有
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(10 * NSEC_PER_SEC)),
+            // 立刻查一次（渲染进程通常还没起，但能确认 appex 在不在），
+            // 3 秒后再查一次（那时该起来了）
+            [self checkGeckoChildProcess];
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)),
                            dispatch_get_main_queue(), ^{ [self checkGeckoChildProcess]; });
             return;
         }
