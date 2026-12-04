@@ -29,6 +29,33 @@ macOS 版分三层，iOS 上只有第三层需要重写：
 | ② UI | 同一份 web 前端 | ✅ 原样复用 |
 | ③ 外壳 | `main.js`（848 KB Electron） | ⚠️ **用 UIKit 重写** |
 
+### 渲染层：内嵌 Gecko
+
+这是本项目最折腾的一块，结论先写在这里：
+
+| 方案 | 结果 |
+|---|---|
+| `WKWebView` | ❌ 手签越狱 App 起不了 WebContent XPC（`Invalid connection identifier`），与 entitlements 无关。实测内容进程连续 10 次被终止，连 `<h1>dsh-ok</h1>` 都渲染不出来 |
+| `SFSafariViewController` | ❌ 同样走 WebKit，打不开 |
+| **内嵌 Gecko** | ✅ 唯一可行的路径 |
+
+所以 `DSH.app` 里现在内嵌了完整的一套 Gecko：
+
+```
+DSH.app/Frameworks/     GeckoView / GeckoShell / XUL / 9 个 dylib
+DSH.app/PlugIns/        Reynard Helper.appex（渲染进程）
+DSH.app/jb_ptrace_jit   给渲染进程开 JIT
+```
+
+这套东西由 [gecko-shell](https://github.com/twoyears666/gecko-shell) 仓库
+以 `embed-kit.zip` 的形式产出，本仓库的 CI 下载后嵌进来。
+接入契约（bundle id 前缀、可执行位、签名顺序、pluginkit、JIT 等）写在
+[gecko-shell 的 docs/EMBEDDING.md](https://github.com/twoyears666/gecko-shell/blob/main/docs/EMBEDDING.md)。
+
+> 下面「为什么 Electron 不能上 iOS」「外壳层」等章节写于 WebKit 方案时期，
+> 关于 **launchd / dsh-supervise / Web Clip** 的描述已经过时 ——
+> 现在内核由 App 自己拉起，launchd 完全不用。保留这些内容是为了记录排查过程。
+
 ### 为什么 Electron 不能上 iOS
 
 ```
@@ -752,3 +779,37 @@ build/
 
 - **python-ios** — https://github.com/twoyears666/python-ios
   原生 CPython + pip 交叉编译（独立仓库，编译 30-60 分钟不拖累主项目 CI）
+
+---
+
+## 致谢
+
+这个项目站在不少人的肩膀上。
+
+**渲染层**
+
+- [minh-ton/reynard-browser](https://github.com/minh-ton/reynard-browser) — 把 Gecko 搬上 iOS
+  的全部难点（引擎集成、app extension 进程模型、JIT 附着、几百个 Firefox 补丁）
+  都是上游做的。本项目的 `gecko-shell` 是它的 fork，只加了「可嵌入」那一层。
+- [Mozilla Firefox](https://github.com/mozilla-firefox/firefox) — Gecko 引擎本体。
+
+**iOS 运行时与早期移植**
+
+- [yitenchen123/dsh-ios](https://github.com/yitenchen123/dsh-ios) — 提供可用的
+  iOS arm64 Node 24 构建（`node-v24.19.0-iphoneos-arm64-jit`），以及「WebKit 在手签
+  越狱 App 上起不来」这一结论的早期验证。本项目的第一版就是照它的思路做的。
+
+**越狱环境**
+
+- [Dopamine](https://github.com/opa334/Dopamine) / [Procursus](https://github.com/ProcursusTeam/Procursus)
+  — rootless 越狱环境与 `/var/jb` 目录布局。
+- [TrollStore](https://github.com/opa334/TrollStore)、[LiveContainer](https://github.com/LiveContainer/LiveContainer)、
+  [StikDebug](https://github.com/StephenDev0/StikDebug) — JIT 开启与 app extension 启动的
+  机制参考（`jb_ptrace_jit` 的 persona spawn 就是从这些项目学来的）。
+- [Filza](https://www.tigisoftware.com/default/?page_id=78) — 设备上唯一能跑脚本、
+  改文件的工具。没有它，这个项目在「没有终端」的设备上根本没法调试。
+
+**其他**
+
+- [Node.js](https://nodejs.org/) — 内核运行时。
+- [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) — 被移植的本体。
