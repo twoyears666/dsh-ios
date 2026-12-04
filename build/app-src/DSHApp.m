@@ -1,13 +1,14 @@
 //
 //  DSHApp.m
-//  最小外壳：起内核 + 用系统 Safari 进程显示网页。
+//  最小外壳：起内核 + 用内嵌 Gecko 渲染网页。
 //
-//  为什么用 SFSafariViewController 而不是 WKWebView（关键！）：
+//  为什么是 Gecko，不是 WebKit：
 //    iOS 16 rootless 上，手签越狱 App 的 WKWebView **无法启动 WebContent XPC**
-//    （"Invalid connection identifier"），与 entitlements 无关。
-//    我们之前连续 10 次内容进程被终止、自检都过不了，就是这个原因。
-//    SFSafariViewController 把页面跑在**系统自己的 SafariViewService 进程**里，
-//    同一个 Web UI 能可靠渲染。这是 yitenchen123/dsh-ios 真机验证过的方案。
+//    （"Invalid connection identifier"），与 entitlements 无关 ——
+//    实测内容进程连续 10 次被终止、连 <h1>dsh-ok</h1> 都渲染不出来。
+//    SFSafariViewController 同样走 WebKit，也打不开。
+//    改用 Gecko（GeckoView.framework + Reynard Helper.appex 内嵌进本 App），
+//    实测能稳定渲染。
 //
 //  为什么内核由 App 起：
 //    这台设备上 launchd 注册成功但从不 spawn（active count 恒 0）；
@@ -15,7 +16,6 @@
 //
 #import "DSHApp.h"
 
-#import <SafariServices/SafariServices.h>
 #import <stdarg.h>
 #import <sys/socket.h>
 #import <netinet/in.h>
@@ -95,12 +95,11 @@ static NSInteger DSHProbeStatus(void) {
     return resp ? (NSInteger)resp.statusCode : -1;
 }
 
-#pragma mark - Root VC：一个 status label + 起内核 + present Safari
+#pragma mark - Root VC：一个 status label + 起内核 + 交给 Gecko 渲染
 
-@interface DSHRootVC : UIViewController <SFSafariViewControllerDelegate>
+@interface DSHRootVC : UIViewController
 @property (nonatomic, strong) UILabel *status;
 @property (nonatomic, strong) UIActivityIndicatorView *spinner;
-@property (nonatomic, strong) SFSafariViewController *safari;
 @property (nonatomic, assign) NSInteger tries;
 @property (nonatomic, assign) BOOL starting;
 // 已经呈现过渲染视图 —— 防止 poll 继续跑导致重复 present
@@ -122,7 +121,7 @@ static NSInteger DSHProbeStatus(void) {
 
     UIDevice *dev = [UIDevice currentDevice];
     DSHLog(@"========== 本次启动 ==========");
-    DSHLog(@"Safari 外壳 | iOS %@ / %@ | build %@",
+    DSHLog(@"Gecko 外壳 | iOS %@ / %@ | build %@",
            dev.systemVersion, dev.model,
            [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleVersion"] ?: @"?");
 
@@ -161,7 +160,7 @@ static NSInteger DSHProbeStatus(void) {
         __weak typeof(self) weakSelf = self;
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
             __strong typeof(weakSelf) self = weakSelf;
-            if (!self || self.safari) return;   // Safari 已经开着就不用管
+            if (!self) return;
             if (self.starting) {
                 DSHLog(@"回前台：内核正在重启，跳过本次探测");
                 return;
@@ -327,7 +326,7 @@ static NSInteger DSHProbeStatus(void) {
     };
 }
 
-#pragma mark 等端口 → present Safari
+#pragma mark 等端口 → 交给内嵌 Gecko
 
 /// 把关键诊断信息拼成屏幕文字 —— 设备上没终端，只能靠这个截图定位。
 - (NSString *)diagnosticText:(NSInteger)code {
@@ -438,13 +437,13 @@ static NSInteger DSHProbeStatus(void) {
     DSHLog(@"探测 #%ld → HTTP %ld", (long)self.tries, (long)code);
     if (code >= 200 && code < 400) {
         self.presented = YES;
-        // 渲染路径优先级：
-        //   1) 内嵌 Gecko（GeckoShell.framework + Reynard Helper.appex）
-        //      —— 这是目标形态：一个 App，Gecko 作为 framework 在里面
-        //   2) gecko-shell 独立 App（gsh:// scheme）
-        //   3) Reynard 原版（reynard:// scheme）
-        //   4) SFSafariViewController（系统 Safari 兜底）
-        // WKWebView 在本设备不可用（手签 App 起不了 WebContent XPC）。
+        // 唯一的渲染路径：内嵌 Gecko（GeckoShell.framework + Reynard Helper.appex）。
+        //
+        // 曾经的降级链（gsh:// → reynard:// → SFSafariViewController）已删除：
+        //   · WKWebView 在本设备根本不可用（手签 App 起不了 WebContent XPC）
+        //   · SFSafariViewController 也打不开这个页面（同样依赖 WebKit）
+        //   · 外挂 App 的 URL scheme 要求用户额外装东西，已不需要
+        // 所以 Gecko 起不来就直接报错，不再往别处降级 —— 降级只会掩盖问题。
         if ([self presentEmbeddedGecko]) {
             // 立刻查一次（渲染进程通常还没起，但能确认 appex 在不在），
             // 3 秒后再查一次（那时该起来了）
@@ -453,10 +452,13 @@ static NSInteger DSHProbeStatus(void) {
                            dispatch_get_main_queue(), ^{ [self checkGeckoChildProcess]; });
             return;
         }
-        if ([self openInGeckoShell]) return;
-        if ([self openInReynard]) return;
-        DSHLog(@"内核就绪，present SFSafariViewController");
-        [self presentSafari];
+        DSHLog(@"✗✗ 内嵌 Gecko 不可用，且已无其它渲染路径");
+        self.status.text = [NSString stringWithFormat:
+            @"Gecko 渲染层不可用。\n\n"
+             "内核已就绪（HTTP %ld），但 GeckoShell.framework 或\n"
+             "GeckoView.framework 加载失败。\n\n"
+             "检查 minimal.log 和 gecko.log。", (long)code];
+        [self.spinner stopAnimating];
         return;
     }
     // 复用了「看起来活着」的内核，但 30 秒都探测不到 ——
@@ -521,87 +523,6 @@ static NSInteger DSHProbeStatus(void) {
 /// gecko-shell 是我们 fork Reynard 改的纯 Gecko 渲染框架，
 /// 注册了 gsh:// scheme。它不碰内核，只负责渲染 URL 并全屏。
 /// 内核由本 App 起（见 startKernel），起来后把带 token 的 URL 交给它。
-- (BOOL)openInGeckoShell {
-    NSString *page = [NSString stringWithFormat:
-        @"http://127.0.0.1:%@/?token=%@", kPort, kWebToken];
-    NSURL *url = [NSURL URLWithString:
-        [NSString stringWithFormat:@"gsh://open?url=%@",
-            [page stringByAddingPercentEncodingWithAllowedCharacters:
-                [NSCharacterSet URLQueryAllowedCharacterSet]]]];
-
-    UIApplication *app = [UIApplication sharedApplication];
-    if (![app canOpenURL:url]) {
-        DSHLog(@"gecko-shell 未安装（canOpenURL=NO）");
-        return NO;
-    }
-    DSHLog(@"唤起 gecko-shell: %@", url.absoluteString);
-    [app openURL:url options:@{} completionHandler:^(BOOL ok) {
-        DSHLog(@"gecko-shell openURL 结果: %@", ok ? @"成功" : @"失败");
-    }];
-    return YES;
-}
-
-/// 用 Reynard（Gecko 内核浏览器）打开页面。
-/// 它注册了 reynard:// scheme 和 http/https，通过
-/// reynard://open?url=<encoded> 可以把任意 URL 甩给它，
-/// 在它自己的 Gecko 进程里全屏渲染 —— 绕开我们 App 起不了 WebContent 的问题。
-/// 返回 YES 表示成功唤起。
-- (BOOL)openInReynard {
-    NSString *page = [NSString stringWithFormat:
-        @"http://127.0.0.1:%@/?token=%@", kPort, kWebToken];
-    NSURL *reynardURL = [NSURL URLWithString:
-        [NSString stringWithFormat:@"reynard://open?url=%@",
-            [page stringByAddingPercentEncodingWithAllowedCharacters:
-                [NSCharacterSet URLQueryAllowedCharacterSet]]]];
-
-    UIApplication *app = [UIApplication sharedApplication];
-    if (![app canOpenURL:reynardURL]) {
-        DSHLog(@"Reynard 未安装（canOpenURL=NO），走 Safari 兜底");
-        return NO;
-    }
-    DSHLog(@"唤起 Reynard: %@", reynardURL.absoluteString);
-    if (@available(iOS 10.0, *)) {
-        [app openURL:reynardURL options:@{} completionHandler:^(BOOL ok) {
-            DSHLog(@"Reynard openURL 结果: %@", ok ? @"成功" : @"失败");
-        }];
-    } else {
-        [app openURL:reynardURL];
-    }
-    return YES;
-}
-
-- (void)presentSafari {
-    if (self.safari) return;
-    NSURL *url = [NSURL URLWithString:[NSString stringWithFormat:
-        @"http://127.0.0.1:%@/?token=%@", kPort, kWebToken]];
-    DSHLog(@"present %@", url.absoluteString);
-
-    SFSafariViewControllerConfiguration *cfg = [[SFSafariViewControllerConfiguration alloc] init];
-    cfg.barCollapsingEnabled = YES;
-    SFSafariViewController *safari = [[SFSafariViewController alloc]
-        initWithURL:url configuration:cfg];
-    safari.delegate = self;
-    safari.preferredBarTintColor = [UIColor colorWithRed:0.043 green:0.055 blue:0.078 alpha:1.0];
-    safari.preferredControlTintColor = [UIColor whiteColor];
-    safari.dismissButtonStyle = SFSafariViewControllerDismissButtonStyleClose;
-    safari.modalPresentationStyle = UIModalPresentationFullScreen;
-    self.safari = safari;
-    [self presentViewController:safari animated:YES completion:^{
-        [self.spinner stopAnimating];
-    }];
-}
-
-#pragma mark SFSafariViewControllerDelegate
-
-- (void)safariViewControllerDidFinish:(SFSafariViewController *)controller {
-    DSHLog(@"Safari 被关闭");
-    self.safari = nil;
-    // 关掉后重新显示连接界面，可以再打开
-    [self.spinner startAnimating];
-    self.status.text = @"正在连接…";
-    [self poll];
-}
-
 @end
 
 #pragma mark - AppDelegate
