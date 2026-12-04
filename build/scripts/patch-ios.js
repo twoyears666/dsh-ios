@@ -240,10 +240,15 @@ PATCHES.push({
 PATCHES.push({
   name: '隐藏 dsh-cua-bundle',
   file: '@deepseek-ai/dsh-official-bundles/lib/index.js',
-  old: '\t"@deepseek-ai/dsh-cua-bundle",\n',
-  // 不能留空 —— 空替换等于没插入 marker，下次幂等检查会认为没打过，
-  // 于是又去匹配已被删掉的锚点，报「锚点未命中」。插一行注释当 marker。
-  new: '\t// dsh-iOS: cua-bundle 已从可选清单移除\n',
+  // 只替换字符串字面量本身，**不要动逗号**。
+  // 之前把整行（含逗号）删掉，遇到「不是最后一个元素」的情况就会
+  // 把前一个元素的逗号也吃掉 → 语法错误。
+  // 换成块注释后逗号原样保留，无论它在数组中间还是末尾都合法：
+  //     "a",
+  //     /* dsh-iOS: ... */
+  //     "b",
+  old: '"@deepseek-ai/dsh-cua-bundle"',
+  new: '/* dsh-iOS: cua-bundle 已从可选清单移除 */',
   marker: 'dsh-iOS: cua-bundle 已从可选清单移除',
   check: 'cjs',
   all: true,
@@ -252,8 +257,8 @@ PATCHES.push({
 PATCHES.push({
   name: '隐藏 dsh-deepseek-chat-import',
   file: '@deepseek-ai/dsh-official-bundles/lib/index.js',
-  old: ',\n\t"@deepseek-ai/dsh-deepseek-chat-import"',
-  new: '\n\t// dsh-iOS: chat-import 已从可选清单移除',
+  old: '"@deepseek-ai/dsh-deepseek-chat-import"',
+  new: '/* dsh-iOS: chat-import 已从可选清单移除 */',
   marker: 'dsh-iOS: chat-import 已从可选清单移除',
   check: 'cjs',
   all: true,
