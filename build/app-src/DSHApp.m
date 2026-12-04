@@ -102,6 +102,9 @@ static NSInteger DSHProbeStatus(void) {
 @property (nonatomic, strong) UIActivityIndicatorView *spinner;
 @property (nonatomic, assign) NSInteger tries;
 @property (nonatomic, assign) BOOL starting;
+/// 真的在 kill + 重新 spawn 内核（不是 starting 那个 3 秒防重入锁）。
+/// poll 只认这个 —— 复用已有内核时必须立刻开始探测。
+@property (nonatomic, assign) BOOL restartingKernel;
 // 已经呈现过渲染视图 —— 防止 poll 继续跑导致重复 present
 @property (nonatomic, assign) BOOL presented;
 // 复用了旧内核但探测一直失败时，强制重开一次（只做一次，避免死循环）
@@ -172,7 +175,7 @@ static NSInteger DSHProbeStatus(void) {
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
             __strong typeof(weakSelf) self = weakSelf;
             if (!self) return;
-            if (self.starting) {
+            if (self.restartingKernel) {
                 DSHLog(@"回前台：内核正在重启，跳过本次探测");
                 return;
             }
@@ -243,6 +246,16 @@ static NSInteger DSHProbeStatus(void) {
     }
 
     DSHLog(@"清理旧内核并启动 %@", installed ?: @"(未知版本)");
+    self.restartingKernel = YES;
+    // 兜底：万一 spawn 卡住不返回，20 秒后强制解除封锁，
+    // 让 poll 继续（至少能把诊断信息显示出来，而不是永远转圈）
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(20 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        if (self.restartingKernel) {
+            DSHLog(@"⚠ 内核重启超过 20 秒仍未完成，强制解除探测封锁");
+            self.restartingKernel = NO;
+        }
+    });
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         [DSHProc killAllKernelsWait:3];
         usleep(600 * 1000);
@@ -299,7 +312,11 @@ static NSInteger DSHProbeStatus(void) {
             [DSHProc rememberSpawnedPid:pid];
             [DSHProc writeKernelPid:pid version:[self installedVersion]];
         }
-        dispatch_async(dispatch_get_main_queue(), ^{ [self poll]; });
+        dispatch_async(dispatch_get_main_queue(), ^{
+            // 新内核已经起来了（或失败了），解除封锁再探测
+            self.restartingKernel = NO;
+            [self poll];
+        });
     });
 }
 
@@ -436,7 +453,7 @@ static NSInteger DSHProbeStatus(void) {
     // 内核正在被 kill / 重启时，端口上可能还有「旧内核」在应答。
     // 这时候拿到 200 是假的 —— 一旦 Gecko 开始加载，旧内核正好被杀，
     // 前端拉插件全部失败，界面就卡在 loading。
-    if (self.starting) {
+    if (self.restartingKernel) {
         DSHLog(@"探测跳过：内核正在重启");
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{ [self poll]; });
