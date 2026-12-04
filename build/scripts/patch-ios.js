@@ -76,6 +76,40 @@ const DEFAULT_BASH_SHELL = (() => {
   check: 'cjs',
 });
 
+// ---------------------------------------------------------------- 2.4b 终端控制器的 shell
+//
+// 侧拉终端走的**不是** dsh-terminal-bash，而是 dsh-api-terminal-controller。
+// 它自己写死了：
+//     shell = profile(environment.defaultShell ?? (platform === "windows"
+//         ? "cmd.exe" : "/bin/sh"))
+//
+// iOS 上没有 /bin/sh，于是终端报 "not an executable file"。
+// 之前只改了 dsh-terminal-bash，所以完全没效果 —— 这是两个不同的默认值。
+//
+// 这里用同一套候选探测（与 2.4 保持一致）。
+PATCHES.push({
+  name: '终端控制器 shell 改为 iOS 实际位置',
+  file: '@deepseek-ai/dsh-api-terminal-controller/lib/index.js',
+  old: `shell = profile(environment.defaultShell ?? (environment.platform === "windows" ? "cmd.exe" : "/bin/sh"));`,
+  new: `// dsh-iOS: iOS 上没有 /bin/sh，按候选探测越狱环境的 shell。
+shell = profile(environment.defaultShell ?? (environment.platform === "windows" ? "cmd.exe" : (() => {
+\tconst fs = require("node:fs");
+\tconst candidates = [
+\t\t"/var/jb/usr/bin/bash", "/var/jb/bin/bash",
+\t\t"/var/jb/usr/bin/zsh",  "/var/jb/bin/zsh",
+\t\t"/var/jb/usr/bin/sh",   "/var/jb/bin/sh",
+\t\t"/var/jb/usr/bin/dash", "/var/jb/bin/dash",
+\t\t"/bin/bash", "/bin/zsh", "/usr/bin/bash", "/usr/bin/zsh",
+\t];
+\tfor (const c of candidates) {
+\t\ttry { fs.accessSync(c, fs.constants.X_OK); return c; } catch {}
+\t}
+\treturn "/var/jb/bin/sh";
+})()));`,
+  marker: 'dsh-iOS: iOS 上没有 /bin/sh，按候选探测',
+  check: 'cjs',
+});
+
 // ---------------------------------------------------------------- 2.5 Finder → Filza
 //
 // iOS 上没有 Finder：/System/Library/CoreServices/Finder.app 不存在，

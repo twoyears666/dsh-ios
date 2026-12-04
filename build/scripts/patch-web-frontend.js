@@ -169,7 +169,12 @@ if (fs.existsSync(indexPath)) {
     const ver = readKernelVersion(DIST);
     const bridge =
       'var __r="/var/mobile/Media/deepseek-harness";' +
-      'var __p={home:"/var/mobile",userData:__r+"/data",temp:__r+"/cache/tmp",' +
+      // home 指到 workspaces 而不是 /var/mobile：
+      // dsh 的「新建工作区」目录浏览器从 getPath("home") 起步，
+      // 指到 /var/mobile 的话用户每次都要从系统目录里翻到 Media 下的
+      // workspaces —— 而他 99% 的情况就是要在这里新建。
+      // 真正的 home 由内核的 HOME 环境变量决定，跟这个 JS 值无关。
+      'var __p={home:__r+"/workspaces",userData:__r+"/data",temp:__r+"/cache/tmp",' +
       'documents:__r+"/workspaces",workspaces:__r+"/workspaces",' +
       'logs:__r+"/logs",config:__r+"/config",cache:__r+"/cache"};' +
       'function __pathFor(k){return __p[k]||__r}' +

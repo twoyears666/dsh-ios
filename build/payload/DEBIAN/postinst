@@ -31,7 +31,11 @@ echo "=== DeepSeek Harness 安装 ==="
 
 # ---------------------------------------------------------------- 1. 建目录
 # 全部数据集中到 Media 下，卸载不丢，Finder/iTunes 可见
+# workspaces/default 先建出来：dsh 发现 workspaces 是空的会把默认目录
+# 退到 $HOME（用户看到的就是一个叫 mobile 的文件夹），而且「新建工作区」
+# 也从那儿起步。先放一个目录进去，默认值就落在 Media 里了。
 mkdir -p "$ROOT/workspaces" \
+         "$ROOT/workspaces/default" \
          "$ROOT/config" \
          "$ROOT/data" \
          "$ROOT/cache" \
@@ -97,7 +101,7 @@ fi
 # mobile = uid 501。Media 目录下必须可写，否则 dsh 建不了会话
 chown -R 501:501 "$ROOT" 2>/dev/null || true
 chmod 755 "$ROOT" 2>/dev/null || true
-for sub in workspaces config data cache logs; do
+for sub in workspaces workspaces/default config data cache logs; do
     chmod 755 "$ROOT/$sub" 2>/dev/null || true
 done
 
