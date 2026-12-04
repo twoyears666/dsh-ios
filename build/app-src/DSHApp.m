@@ -284,7 +284,10 @@ static NSInteger DSHProbeStatus(void) {
         NSArray *needDirs = @[
             @"cache", @"cache/tmp", @"cache/pnpm", @"cache/pnpm-data",
             @"cache/pnpm-cache", @"cache/pnpm/store", @"cache/npm-cache",
-            @"config", @"data", @"logs", @"workspaces",
+            @"config", @"data", @"logs",
+            @"home", @"home/.ssh", @"home/.config",
+            // 工作区根 + 一个默认工作区：用户删掉后下次启动会自动重建
+            @"workspaces", @"workspaces/default",
         ];
         for (NSString *sub in needDirs) {
             NSString *full = [kDataRoot stringByAppendingPathComponent:sub];
@@ -332,7 +335,13 @@ static NSInteger DSHProbeStatus(void) {
 - (NSDictionary<NSString *, NSString *> *)kernelEnv {
     NSString *cache = [kDataRoot stringByAppendingPathComponent:@"cache"];
     return @{
-        @"HOME": @"/var/mobile",
+        // HOME 指向 Media 而不是 /var/mobile：
+        // dsh 的默认工作区 / 各种 ~ 相关路径都基于 HOME 算，
+        // 指到 /var/mobile 的话工作区会落在系统目录里（用户看到的就是
+        // 一个叫 mobile 的文件夹）。指到 Media 后这些默认值全在
+        // deepseek-harness/ 下面，删了也能被 App 自动重建。
+        // 绝对路径访问不受影响 —— 仍然能读 /var/mobile 和 /var/jb。
+        @"HOME": [kDataRoot stringByAppendingPathComponent:@"home"],
         @"PATH": @"/var/jb/usr/bin:/var/jb/bin:/usr/bin:/bin:/usr/sbin:/sbin",
         @"NODE_PATH": [kInstall stringByAppendingPathComponent:@"node_modules"],
         @"DSH_NODE": [self nodePath] ?: [kInstall stringByAppendingPathComponent:@"bin/node"],
