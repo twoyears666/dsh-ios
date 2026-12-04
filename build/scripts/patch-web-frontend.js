@@ -209,6 +209,10 @@ if (fs.existsSync(indexPath)) {
       'var p=String(out[j]).toLowerCase().split("-")[0];' +
       'if(SUP.indexOf(p)>=0){pref=p;break}}' +
       'if(!out.length)out=["zh-CN","zh","en"];' +
+      // 优先用安装时由 postinst 注入的系统语言。
+      // Gecko 的 navigator.languages 在 iOS 上不一定反映系统设置
+      // （CFBundleLocalizations 声明了也未必生效），所以兜底要硬一点。
+      'if(window.__DSH_FORCED_LANG__){pref=window.__DSH_FORCED_LANG__}' +
       'return {languages:out,preference:pref}},' +
       'onChange:function(){return function(){}}};' +
       'if(!window.dshOnboarding)window.dshOnboarding={' +

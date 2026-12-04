@@ -17,6 +17,24 @@ if (!NM || !fs.existsSync(NM)) {
   process.exit(2);
 }
 
+// 越狱环境 shell 的探测表达式。多处补丁共用同一套候选，
+// 保证 dsh-terminal-bash / api-terminal-controller / subprocess 三个
+// 地方的默认值完全一致。
+const SHELL_IIFE = `(() => {
+\tconst fs = require("node:fs");
+\tconst candidates = [
+\t\t"/var/jb/usr/bin/bash", "/var/jb/bin/bash",
+\t\t"/var/jb/usr/bin/zsh",  "/var/jb/bin/zsh",
+\t\t"/var/jb/usr/bin/sh",   "/var/jb/bin/sh",
+\t\t"/var/jb/usr/bin/dash", "/var/jb/bin/dash",
+\t\t"/bin/bash", "/bin/zsh", "/usr/bin/bash", "/usr/bin/zsh",
+\t];
+\tfor (const c of candidates) {
+\t\ttry { fs.accessSync(c, fs.constants.X_OK); return c; } catch {}
+\t}
+\treturn "/var/jb/bin/sh";
+})()`;
+
 const PATCHES = [];
 
 // ---------------------------------------------------------------- 1. 目录选择器
@@ -72,7 +90,7 @@ const DEFAULT_BASH_SHELL = (() => {
 \t// 一个都没有：返回最可能被安装的那个，让上层报出清晰路径
 \treturn "/var/jb/bin/sh";
 })();`,
-  marker: 'dsh-iOS: iOS 的 /bin/bash 不存在',
+  marker: 'dsh-iOS: iOS 没有 /bin/bash',
   check: 'cjs',
 });
 
@@ -107,6 +125,73 @@ shell = profile(environment.defaultShell ?? (environment.platform === "windows" 
 \treturn "/var/jb/bin/sh";
 })()));`,
   marker: 'dsh-iOS: iOS 上没有 /bin/sh，按候选探测',
+  check: 'cjs',
+});
+
+// ---------------------------------------------------------------- 2.4c 其余 /bin/sh 兜底
+//
+// 全盘搜 /bin/sh 一共 6 个文件，除了已修的两个，还剩：
+//   dsh-api-terminal-controller/lib/types/shells.js   —— 同一套默认值的类型层副本
+//   dsh-subprocess-local/lib/runner.js                —— ENOEXEC 时用 sh 跑脚本
+// 后者是「命令不是可执行文件时改用 shell 解释」的兜底，iOS 上同样不存在。
+PATCHES.push({
+  name: 'shells.js 的 shell 默认值',
+  file: '@deepseek-ai/dsh-api-terminal-controller/lib/types/shells.js',
+  old: `shell = profile(environment.defaultShell ?? (environment.platform === 'windows' ? 'cmd.exe' : '/bin/sh'));`,
+  new: `// dsh-iOS: iOS 上没有 /bin/sh，按候选探测越狱环境的 shell。
+    shell = profile(environment.defaultShell ?? (environment.platform === 'windows' ? 'cmd.exe' : ` + SHELL_IIFE + `));`,
+  marker: 'dsh-iOS: iOS 上没有 /bin/sh，按候选探测',
+  check: 'cjs',
+});
+
+PATCHES.push({
+  name: 'subprocess runner 的 ENOEXEC 兜底 shell',
+  file: '@deepseek-ai/dsh-subprocess-local/lib/runner.js',
+  old: `function execLinuxFile(file, argv, request, internals) {`,
+  new: `// dsh-iOS: ENOEXEC 兜底原来固定用 /bin/sh，iOS 上不存在。
+const IOS_SH = ` + SHELL_IIFE + `;
+function execLinuxFile(file, argv, request, internals) {`,
+  marker: 'dsh-iOS: ENOEXEC 兜底原来固定用 /bin/sh',
+  check: 'cjs',
+});
+
+PATCHES.push({
+  name: 'subprocess runner 改用探测到的 shell',
+  file: '@deepseek-ai/dsh-subprocess-local/lib/runner.js',
+  old: `\t\treturn internals.execve("/bin/sh", [
+\t\t\t"/bin/sh",`,
+  new: `\t\treturn internals.execve(IOS_SH, [
+\t\t\tIOS_SH,`,
+  marker: 'internals.execve(IOS_SH',
+  check: 'cjs',
+});
+
+// ---------------------------------------------------------------- 2.4d 目录浏览器起点
+//
+// dsh-host-directory-picker-browse 的 list() 里：
+//     const home = homedir();
+//     const target = resolve(path ?? home);
+// 也就是「没指定路径时列 $HOME」= /var/mobile。
+// 于是「新建工作区」每次都要从系统目录翻到 Media 下的 workspaces。
+//
+// 改成优先用工作区预留目录。HOME 环境变量本身不动 —— 只改这个浏览器的起点。
+PATCHES.push({
+  name: '目录浏览器起点改为工作区目录',
+  file: '@deepseek-ai/dsh-host-directory-picker-browse/lib/index.js',
+  old: `\t\tconst home = homedir();`,
+  new: `\t\t// dsh-iOS: 起点优先用工作区预留目录，别再让用户从 /var/mobile 翻过来。
+\t\tconst home = (() => {
+\t\t\tconst fs = require("node:fs");
+\t\t\tconst candidates = [
+\t\t\t\t"/var/mobile/Media/deepseek-harness/workspaces",
+\t\t\t\trequire("node:os").homedir(),
+\t\t\t];
+\t\t\tfor (const c of candidates) {
+\t\t\t\ttry { if (fs.statSync(c).isDirectory()) return c; } catch {}
+\t\t\t}
+\t\t\treturn require("node:os").homedir();
+\t\t})();`,
+  marker: 'dsh-iOS: 起点优先用工作区预留目录',
   check: 'cjs',
 });
 
@@ -156,7 +241,9 @@ PATCHES.push({
   name: '隐藏 dsh-cua-bundle',
   file: '@deepseek-ai/dsh-official-bundles/lib/index.js',
   old: '\t"@deepseek-ai/dsh-cua-bundle",\n',
-  new: '',
+  // 不能留空 —— 空替换等于没插入 marker，下次幂等检查会认为没打过，
+  // 于是又去匹配已被删掉的锚点，报「锚点未命中」。插一行注释当 marker。
+  new: '\t// dsh-iOS: cua-bundle 已从可选清单移除\n',
   marker: 'dsh-iOS: cua-bundle 已从可选清单移除',
   check: 'cjs',
   all: true,
@@ -166,7 +253,7 @@ PATCHES.push({
   name: '隐藏 dsh-deepseek-chat-import',
   file: '@deepseek-ai/dsh-official-bundles/lib/index.js',
   old: ',\n\t"@deepseek-ai/dsh-deepseek-chat-import"',
-  new: '',
+  new: '\n\t// dsh-iOS: chat-import 已从可选清单移除',
   marker: 'dsh-iOS: chat-import 已从可选清单移除',
   check: 'cjs',
   all: true,
