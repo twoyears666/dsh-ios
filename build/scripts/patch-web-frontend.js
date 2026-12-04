@@ -184,8 +184,23 @@ if (fs.existsSync(indexPath)) {
       'getPath:__pathFor,quit:function(){}}};' +
       'if(!window.dshPlatform)window.dshPlatform={' +
       'open:function(){},close:function(){},setBounds:function(){}};' +
-      'if(!window.dshDesktopBoot)window.dshDesktopBoot={' +
-      'ready:function(){},failed:function(){}};' +
+      // ⚠ 千万不要定义 window.dshDesktopBoot！
+      //
+      // 前端（index-*.js）看到它存在就会走「桌面宿主」分支：
+      //     const Ma = globalThis.dshDesktopBoot;
+      //     if (Ma !== void 0) {
+      //         const r = globalThis.__DSH_BOOT_READY__;   // 服务端会注入
+      //         Ma.ready().then(({injections, streamBaseUrl}) => {...})
+      //     }
+      //     t.run(...)          // ← 上面抛错就永远执行不到
+      //
+      // 而且它的错误处理是 `Ma.failed(msg).catch(...)` —— 对返回值直接调
+      // .catch。我们之前给的 `ready:function(){}, failed:function(){}`
+      // 返回 undefined，两个 .then/.catch 都会抛 TypeError，
+      // 结果界面永远停在「Loading plugins…」（Gecko / Renard 都一样）。
+      //
+      // 我们不是桌面宿主，不定义它，前端就会走普通浏览器启动路径
+      // （t.run(undefined)），那条路是给 PWA 用的，正合适。
       'if(!window.__DSH_DIRECTORY_PICKER__)window.__DSH_DIRECTORY_PICKER__={' +
       'pick:function(){return new Promise(function(res){' +
       'var d=window.prompt("输入工作区文件夹的完整路径",' +
