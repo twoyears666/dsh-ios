@@ -206,6 +206,32 @@ if (fs.existsSync(indexPath)) {
       'var d=window.prompt("输入工作区文件夹的完整路径",' +
       '__r+"/workspaces");res(d||null)})}};';
 
+    // 启动状态上报：把前端内部状态写进 document.title，
+    // 这样 Gecko 的 onTitleChange 会把它记进 gecko.log ——
+    // 设备上没有控制台，这是唯一能拿到前端状态的通道。
+    //
+    // 判定逻辑：
+    //   · 12 秒后 [data-dsh-boot] 还在  → 仍卡在启动遮罩，把遮罩文字带上
+    //   · 不在了                        → 启动完成
+    //   · 期间捕获到错误                 → 带上第一条错误
+    const bootProbe =
+      'window.__DSH_BOOT_ERROR__=null;' +
+      'window.addEventListener("error",function(e){' +
+      'if(!window.__DSH_BOOT_ERROR__)window.__DSH_BOOT_ERROR__=' +
+      'String(e.message||e.error||"unknown")},true);' +
+      'window.addEventListener("unhandledrejection",function(e){' +
+      'if(!window.__DSH_BOOT_ERROR__)window.__DSH_BOOT_ERROR__=' +
+      '"promise: "+String(e.reason&&e.reason.message||e.reason)},true);' +
+      'setTimeout(function(){try{' +
+      'var b=document.querySelector("[data-dsh-boot]");' +
+      'var err=window.__DSH_BOOT_ERROR__;' +
+      'if(err){document.title="DSH-BOOT-ERROR: "+err.slice(0,140)}' +
+      'else if(b){' +
+      'var t=(b.textContent||"").replace(/\\s+/g," ").trim().slice(0,120);' +
+      'document.title="DSH-BOOT-STUCK: "+t}' +
+      'else{document.title="DSH-BOOT-OK"}' +
+      '}catch(e){}},12000);';
+
     const polyfill =
       '<script id="dsh-ios-polyfill">' +
       'if(!Object.hasOwn){Object.hasOwn=function(o,k){' +
@@ -215,6 +241,7 @@ if (fs.existsSync(indexPath)) {
       'if(!String.prototype.at){String.prototype.at=function(i){' +
       'var n=this.length;var k=i<0?n+i:i;return (k<0||k>=n)?undefined:this[k]}}' +
       '(function(){' + bridge + '})();' +
+      bootProbe +
       '</script>';
     html = html.replace('<head>', '<head>\n    ' + polyfill);
     fs.writeFileSync(indexPath, html, 'utf8');
