@@ -285,8 +285,8 @@ static NSInteger DSHProbeStatus(void) {
             @"cache", @"cache/tmp", @"cache/pnpm", @"cache/pnpm-data",
             @"cache/pnpm-cache", @"cache/pnpm/store", @"cache/npm-cache",
             @"config", @"data", @"logs",
-            @"home", @"home/.ssh", @"home/.config",
-            // 工作区根 + 一个默认工作区：用户删掉后下次启动会自动重建
+            // 工作区根 + 一个默认工作区：用户删掉后下次启动会自动重建。
+            // （工作区/配置本来就通过 DSH_* 变量指到这里，HOME 不用动。）
             @"workspaces", @"workspaces/default",
         ];
         for (NSString *sub in needDirs) {
@@ -335,19 +335,20 @@ static NSInteger DSHProbeStatus(void) {
 - (NSDictionary<NSString *, NSString *> *)kernelEnv {
     NSString *cache = [kDataRoot stringByAppendingPathComponent:@"cache"];
     return @{
-        // HOME 指向 Media 而不是 /var/mobile：
-        // dsh 的默认工作区 / 各种 ~ 相关路径都基于 HOME 算，
-        // 指到 /var/mobile 的话工作区会落在系统目录里（用户看到的就是
-        // 一个叫 mobile 的文件夹）。指到 Media 后这些默认值全在
-        // deepseek-harness/ 下面，删了也能被 App 自动重建。
-        // 绝对路径访问不受影响 —— 仍然能读 /var/mobile 和 /var/jb。
-        @"HOME": [kDataRoot stringByAppendingPathComponent:@"home"],
+        // HOME 保持 /var/mobile —— 系统的常规 home 该在哪就在哪。
+        // 工作区、配置、缓存、日志都已经通过下面几个变量指到 Media 了，
+        // 不需要动 HOME。动它会牵连 git/ssh 等一堆按 ~ 找配置的东西，
+        // 将来出问题很难查。
+        @"HOME": @"/var/mobile",
         @"PATH": @"/var/jb/usr/bin:/var/jb/bin:/usr/bin:/bin:/usr/sbin:/sbin",
         @"NODE_PATH": [kInstall stringByAppendingPathComponent:@"node_modules"],
         @"DSH_NODE": [self nodePath] ?: [kInstall stringByAppendingPathComponent:@"bin/node"],
         @"DSH_ROOT": kDataRoot,
         @"DSH_HOME": [kDataRoot stringByAppendingPathComponent:@"data"],
         @"DSH_CONFIG_DIR": [kDataRoot stringByAppendingPathComponent:@"config"],
+        // 注意：DSH_WORKSPACES_DIR / DSH_LOG_DIR / DSH_CACHE_DIR 目前
+        // dsh 那边没有代码读取（全盘搜过），真正生效的是 DSH_HOME。
+        // 留着是为了将来上游支持，以及给看代码的人一个明确意图。
         @"DSH_WORKSPACES_DIR": [kDataRoot stringByAppendingPathComponent:@"workspaces"],
         @"DSH_LOG_DIR": [kDataRoot stringByAppendingPathComponent:@"logs"],
         @"DSH_CACHE_DIR": cache,
