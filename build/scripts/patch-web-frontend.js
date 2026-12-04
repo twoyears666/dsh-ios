@@ -174,8 +174,38 @@ if (fs.existsSync(indexPath)) {
       'logs:__r+"/logs",config:__r+"/config",cache:__r+"/cache"};' +
       'function __pathFor(k){return __p[k]||__r}' +
       'if(!window.__DSH_HOST_PATHS__)window.__DSH_HOST_PATHS__={pathFor:__pathFor};' +
+      // ⚠ read() 必须返回 { languages: string[], preference: string|null }
+      //
+      // dsh-client-locale 的 parseLocaleBootstrap 会严格校验：
+      //     typeof value === 'object' && value !== null
+      //     && Array.isArray(value.languages)
+      //     && value.languages.every(l => typeof l === 'string')
+      //     && 'preference' in value
+      //     && (value.preference === null || typeof value.preference === 'string')
+      // 不满足就抛 TypeError: locale: invalid native initialization data
+      //
+      // 我们之前返回的是字符串 "zh-CN" —— 直接触发校验失败，
+      // locale 服务起不来，而几乎所有 UI 插件都 inject: ['locale']，
+      // 于是 60+ 个插件全部 pending，界面永远停在「Failed to load plugins」。
+      //
+      // preference 必须是已注册的语言 id（内置：zh / en / ja / es / fr / de / ru / pt）。
       'if(!window.__DSH_LOCALE__)window.__DSH_LOCALE__={' +
-      'read:function(){return "zh-CN"},onChange:function(){return function(){}}};' +
+      'read:function(){' +
+      // navigator.languages 在 iOS 上就是系统语言列表（按偏好排序）
+      'var L=(navigator.languages&&navigator.languages.length?' +
+      'navigator.languages.slice():[]);' +
+      'if(navigator.language)L.push(navigator.language);' +
+      'var seen={},out=[];' +
+      'for(var i=0;i<L.length;i++){var x=L[i];' +
+      'if(x&&!seen[x]){seen[x]=1;out.push(x)}}' +
+      // 认得出的语言就用系统的，认不出默认中文
+      'var SUP=["zh","en","ja","es","fr","de","ru","pt"],pref="zh";' +
+      'for(var j=0;j<out.length;j++){' +
+      'var p=String(out[j]).toLowerCase().split("-")[0];' +
+      'if(SUP.indexOf(p)>=0){pref=p;break}}' +
+      'if(!out.length)out=["zh-CN","zh","en"];' +
+      'return {languages:out,preference:pref}},' +
+      'onChange:function(){return function(){}}};' +
       'if(!window.dshOnboarding)window.dshOnboarding={' +
       'hasApiKey:function(){return true},setActive:function(){}};' +
       'if(!window.dshDesktop)window.dshDesktop={app:{' +
