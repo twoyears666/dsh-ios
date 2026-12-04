@@ -45,15 +45,97 @@ PATCHES.push({
   name: 'shell 路径改为 iOS 实际位置',
   file: '@deepseek-ai/dsh-terminal-bash/lib/index.js',
   old: 'const DEFAULT_BASH_SHELL = "/bin/bash";',
-  new: `// dsh-iOS: iOS 的 /bin/bash 不存在，用越狱环境的 bash。
-// 优先 /var/jb/usr/bin/bash（Procursus），退到 /bin/sh。
+  new: `// dsh-iOS: iOS 没有 /bin/bash，/bin/sh 也不存在。
+//
+// 越狱环境的 shell 位置因 bootstrap 而异：
+//   Procursus（Dopamine）   /var/jb/usr/bin/bash（bash 包的软链）
+//                           /var/jb/bin/bash
+//   dash / 精简 bootstrap    /var/jb/bin/sh
+//   zsh 用户                /var/jb/usr/bin/zsh
+// 只试前两个的话，没装 bash 的设备会一路退到 /bin/sh —— 那个文件
+// 在 iOS 上根本不存在，终端直接报 "not an executable file"。
+//
+// 所以把所有可能的位置都试一遍，第一个可执行的胜出。
 const DEFAULT_BASH_SHELL = (() => {
-\ttry { require("node:fs").accessSync("/var/jb/usr/bin/bash", require("node:fs").constants.X_OK); return "/var/jb/usr/bin/bash"; } catch {}
-\ttry { require("node:fs").accessSync("/bin/bash", require("node:fs").constants.X_OK); return "/bin/bash"; } catch {}
-\treturn "/bin/sh";
+\tconst fs = require("node:fs");
+\tconst candidates = [
+\t\t"/var/jb/usr/bin/bash", "/var/jb/bin/bash",
+\t\t"/var/jb/usr/bin/zsh",  "/var/jb/bin/zsh",
+\t\t"/var/jb/usr/bin/sh",   "/var/jb/bin/sh",
+\t\t"/var/jb/usr/bin/dash", "/var/jb/bin/dash",
+\t\t"/bin/bash", "/bin/zsh", "/bin/sh",
+\t\t"/usr/bin/bash", "/usr/bin/zsh",
+\t];
+\tfor (const c of candidates) {
+\t\ttry { fs.accessSync(c, fs.constants.X_OK); return c; } catch {}
+\t}
+\t// 一个都没有：返回最可能被安装的那个，让上层报出清晰路径
+\treturn "/var/jb/bin/sh";
 })();`,
   marker: 'dsh-iOS: iOS 的 /bin/bash 不存在',
   check: 'cjs',
+});
+
+// ---------------------------------------------------------------- 2.5 Finder → Filza
+//
+// iOS 上没有 Finder：/System/Library/CoreServices/Finder.app 不存在，
+// `shell-open`（macOS 的 open 命令）也不存在。平台上报 darwin，
+// 所以侧栏「在外部应用打开」会列出 Finder —— 点了必然失败。
+//
+// 改成唤起 Filza（越狱文件管理器）：
+//   · uiopen 由 uikittools 提供，是 deb 的硬依赖，一定在 PATH 里
+//   · Filza 的 URL scheme 支持 filza://view/<路径>
+//   · {path} 会被 launchArgs 替换成工作区绝对路径
+// 目录项的 id 也从 finder 改成 filza —— 免得菜单写着「Finder」却打开 Filza。
+PATCHES.push({
+  name: 'Finder → Filza',
+  file: '@deepseek-ai/dsh-host-open-in-app/lib/index.js',
+  old: `\t{
+\t\tid: "finder",
+\t\tplatforms: { darwin: spec({
+\t\t\tkind: "fixed",
+\t\t\tlaunch: { kind: "shell-open" },
+\t\t\ticonPath: "/System/Library/CoreServices/Finder.app"
+\t\t}) }
+\t},`,
+  new: `\t{
+\t\t// dsh-iOS: iOS 上没有 Finder，改用 Filza。
+\t\t// uiopen 由 uikittools 提供（deb 硬依赖），{path} 由 launchArgs 替换。
+\t\tid: "filza",
+\t\tplatforms: { darwin: spec(cli("uiopen", "filza://view{path}")) }
+\t},`,
+  marker: 'dsh-iOS: iOS 上没有 Finder，改用 Filza',
+  check: 'cjs',
+});
+
+// ---------------------------------------------------------------- 2.6 隐藏装不上的可选 bundle
+//
+// dsh-official-bundles 的 OPTIONAL_BUNDLES 列出了所有「官方可选插件」，
+// 插件管理器会把它们显示成「未安装 + 安装按钮」。
+//
+// 但其中两个被 excluded.js 整包剔除了（iOS 上无法运行）：
+//   @deepseek-ai/dsh-cua-bundle             CUA，iOS 无 provider
+//   @deepseek-ai/dsh-deepseek-chat-import   Electron 导入功能
+// 点了安装必然失败（包不在 deb 里），所以从清单里去掉，
+// 让界面不再显示一个永远装不上的入口。
+PATCHES.push({
+  name: '隐藏 dsh-cua-bundle',
+  file: '@deepseek-ai/dsh-official-bundles/lib/index.js',
+  old: '\t"@deepseek-ai/dsh-cua-bundle",\n',
+  new: '',
+  marker: 'dsh-iOS: cua-bundle 已从可选清单移除',
+  check: 'cjs',
+  all: true,
+});
+
+PATCHES.push({
+  name: '隐藏 dsh-deepseek-chat-import',
+  file: '@deepseek-ai/dsh-official-bundles/lib/index.js',
+  old: ',\n\t"@deepseek-ai/dsh-deepseek-chat-import"',
+  new: '',
+  marker: 'dsh-iOS: chat-import 已从可选清单移除',
+  check: 'cjs',
+  all: true,
 });
 
 // ---------------------------------------------------------------- 3. 会话压缩自适应
@@ -290,7 +372,9 @@ for (const p of PATCHES) {
     continue;
   }
 
-  src = src.replace(p.old, p.new);
+  // all: true —— 该模式在文件里可能出现多次（比如同一个包名同时出现在
+  // OPTIONAL_BUNDLES / 另一个清单 / 一个 Set 里），需要全部替换。
+  src = p.all === true ? src.replaceAll(p.old, p.new) : src.replace(p.old, p.new);
   fs.writeFileSync(full, src, 'utf8');
   console.log(`[patch] ✓ 已应用: ${p.name}`);
   ok++;
