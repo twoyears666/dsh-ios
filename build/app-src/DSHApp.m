@@ -162,6 +162,10 @@ static NSInteger DSHProbeStatus(void) {
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
             __strong typeof(weakSelf) self = weakSelf;
             if (!self || self.safari) return;   // Safari 已经开着就不用管
+            if (self.starting) {
+                DSHLog(@"回前台：内核正在重启，跳过本次探测");
+                return;
+            }
             NSString *installed = [self installedVersion];
             NSString *running = [DSHProc recordedKernelVersion];
             if (installed.length > 0 && running.length > 0
@@ -418,6 +422,17 @@ static NSInteger DSHProbeStatus(void) {
 
 - (void)poll {
     if (self.presented) { return; }   // 已经渲染了，别再探测
+
+    // 内核正在被 kill / 重启时，端口上可能还有「旧内核」在应答。
+    // 这时候拿到 200 是假的 —— 一旦 Gecko 开始加载，旧内核正好被杀，
+    // 前端拉插件全部失败，界面就卡在 loading。
+    if (self.starting) {
+        DSHLog(@"探测跳过：内核正在重启");
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{ [self poll]; });
+        return;
+    }
+
     self.tries += 1;
     NSInteger code = DSHProbeStatus();
     DSHLog(@"探测 #%ld → HTTP %ld", (long)self.tries, (long)code);
