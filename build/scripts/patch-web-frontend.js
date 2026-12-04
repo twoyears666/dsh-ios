@@ -209,6 +209,72 @@ if (fs.existsSync(indexPath)) {
   }
 }
 
+// ===========================================================================
+// 修「卡在 Loading plugins…」
+//
+// 现象：界面永远停在启动遮罩「Loading plugins…」，Gecko / Renard / Safari
+//       全都一样 —— 所以跟前端渲染器无关，是 dsh 前端自己的问题。
+//
+// 根因（看 dist/assets/index-*.js 的 HJ 函数）：
+//     await e.modules.entries.start(n, r);
+//     for (...) if (l.fiber === void 0) onEntryState(..., "failed");
+//     await n.await();              // ← 等所有插件激活
+//     await ZJ(t, e.modules);       // ← 报告「谁没激活」，永远执行不到
+//
+//   n.await() 会等**所有**插件进入 active。只要有一个卡在 pending
+//   （在等一个永远不会出现的服务），它就永不返回；而负责报告
+//   「N entries did not activate」的 ZJ 在它后面，所以诊断信息也看不到。
+//
+// 修法两步：
+//   1) 给 n.await() 套一个超时 —— 最多等 15 秒，然后继续往下走，
+//      让 ZJ 跑起来、让 UI 挂载。有插件没起来时界面仍能用（功能降级），
+//      而不是整个白等。
+//   2) 把 ZJ 的警告从 console 搬到屏幕上 —— 设备上没有控制台，
+//      不显示出来就永远不知道是哪个插件卡了。
+// ===========================================================================
+
+function patchBootWait() {
+  const oldWait = 'await n.await(),await ZJ(t,e.modules)';
+  const newWait =
+    'await Promise.race([n.await(),new Promise(function(r){setTimeout(r,15000)})]),' +
+    'await ZJ(t,e.modules)';
+
+  const oldWarn = 'r=i=>{console.warn(i)}';
+  const newWarn =
+    'r=function(i){console.warn(i);try{' +
+    'var d=document.getElementById("dsh-boot-diag");' +
+    'if(!d){d=document.createElement("div");d.id="dsh-boot-diag";' +
+    'd.style.cssText="position:fixed;left:0;right:0;bottom:0;max-height:45%;' +
+    'overflow:auto;background:#3a1212;color:#ffb4b4;' +
+    'font:11px/1.45 ui-monospace,monospace;padding:8px;' +
+    'z-index:2147483647;white-space:pre-wrap";' +
+    'document.body.appendChild(d)}' +
+    'd.textContent+=String(i)+"\\n"}catch(e){}}';
+
+  let touched = 0;
+  for (const file of jsFiles) {
+    let src = fs.readFileSync(file, 'utf8');
+    const before = src;
+    if (src.includes(oldWait)) {
+      src = src.replace(oldWait, newWait);
+      console.log(`[web] ✓ ${path.basename(file)}: n.await() 加了 15 秒超时`);
+      touched++;
+    }
+    if (src.includes(oldWarn)) {
+      src = src.replace(oldWarn, newWarn);
+      console.log(`[web] ✓ ${path.basename(file)}: 启动警告改为屏幕可见`);
+      touched++;
+    }
+    if (src !== before) fs.writeFileSync(file, src, 'utf8');
+  }
+  if (touched === 0) {
+    console.log('[web] 启动遮罩补丁：未命中（上游可能已改结构，或已打过）');
+  }
+  return touched;
+}
+
+patchBootWait();
+
 // 复查：打完补丁后不能还有 class static block，
 // 否则老 WebKit 依然白屏 —— 这种情况必须让构建失败，不能静默通过
 let leftover = 0;
