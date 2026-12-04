@@ -94,20 +94,36 @@ jobs:
       #      （或者什么都不做 —— main 分支的框架默认就开）
       #   3. 这里的 tag 改回 embed-kit
       #   4. 删掉 gecko-shell 的 legacy-no-gs-jit 分支和 embed-kit-legacy release
-      # 拿不到就跳过 —— dsh 会降级到 Safari 兜底，不会因为渲染器缺失而构建失败。
+      # 拿不到就直接失败 —— 没有 Gecko 的包在这个项目里是废品，
+      # 之前的做法是打警告继续打，结果产出一个「能装但白屏」的 deb，
+      # 装到设备上还要再排查一轮，不如在 CI 就拦住。
       - name: 下载 Gecko 嵌入包
         run: |
           mkdir -p build/embed
           URL="https://github.com/twoyears666/gecko-shell/releases/download/embed-kit-legacy/embed-kit.zip"
-          if curl -sSL --retry 3 --fail -o /tmp/embed-kit.zip "$URL"; then
-            unzip -q -o /tmp/embed-kit.zip -d build/embed
-            echo "=== 嵌入包内容 ==="
-            find build/embed -maxdepth 3 | head -30
-            cat build/embed/embed-kit/GIT_SHA 2>/dev/null || true
-          else
-            echo "⚠ 没有可用的 Gecko 嵌入包（gecko-shell 还没产出），跳过内嵌"
-            rm -rf build/embed/embed-kit
+          if ! curl -sSL --retry 3 --fail -o /tmp/embed-kit.zip "$URL"; then
+            echo "::error::拿不到 Gecko 嵌入包：$URL"
+            echo "先确认 gecko-shell 的 legacy-no-gs-jit 分支构建成功、"
+            echo "embed-kit-legacy release 里有 embed-kit.zip。"
+            exit 1
           fi
+          unzip -q -o /tmp/embed-kit.zip -d build/embed
+          echo "=== 嵌入包内容 ==="
+          find build/embed -maxdepth 3 | head -30
+          KIT_SHA=$(cat build/embed/embed-kit/GIT_SHA 2>/dev/null || echo unknown)
+          echo "嵌入包来源 commit: $KIT_SHA"
+          echo "$KIT_SHA" > build/embed/KIT_SHA
+          # 关键文件缺失也直接失败
+          for f in "Frameworks/GeckoView.framework/GeckoView" \
+                   "Frameworks/GeckoShell.framework/GeckoShell" \
+                   "Frameworks/XUL" \
+                   "PlugIns/Reynard Helper.appex/Reynard Helper"; do
+              if [ ! -e "build/embed/embed-kit/$f" ]; then
+                  echo "::error::嵌入包缺少 $f"
+                  exit 1
+              fi
+          done
+          echo "✓ 嵌入包完整"
 
       - name: 编译 DSH.app
         env:
@@ -423,6 +439,12 @@ jobs:
                   echo "  ❌ appex 没有签名 —— 扩展启动会被拒"
                   exit 1
               fi
+          fi
+
+          # 记录用的是哪个 embed-kit —— 出问题时能直接对上 gecko-shell 的 commit
+          if [ -f build/embed/KIT_SHA ]; then
+              install -m 644 build/embed/KIT_SHA "$JB/usr/lib/dsh/gecko-kit.sha"
+              echo "已写入 gecko-kit.sha: $(cat build/embed/KIT_SHA)"
           fi
 
           # entitlements 供设备端 ldid 补签（运行时和 App 各一份）

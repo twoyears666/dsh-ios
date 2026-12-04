@@ -125,6 +125,16 @@ static NSInteger DSHProbeStatus(void) {
            dev.systemVersion, dev.model,
            [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleVersion"] ?: @"?");
 
+    // 记录这个包内嵌的是哪个 embed-kit —— 出问题时能直接对上
+    // gecko-shell 的 commit，不用再猜「是不是 kit 版本不对」。
+    NSString *kitShaPath = [kInstall stringByAppendingPathComponent:@"gecko-kit.sha"];
+    NSString *kitSha = [NSString stringWithContentsOfFile:kitShaPath
+                                                 encoding:NSUTF8StringEncoding
+                                                    error:NULL];
+    kitSha = [kitSha stringByTrimmingCharactersInSet:
+              [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    DSHLog(@"Gecko 嵌入包来源: %@", kitSha.length > 0 ? kitSha : @"(未记录)");
+
     self.spinner = [[UIActivityIndicatorView alloc]
                     initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleLarge];
     self.spinner.color = [UIColor whiteColor];
