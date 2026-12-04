@@ -204,15 +204,14 @@ if (fs.existsSync(indexPath)) {
       'for(var i=0;i<L.length;i++){var x=L[i];' +
       'if(x&&!seen[x]){seen[x]=1;out.push(x)}}' +
       // 认得出的语言就用系统的，认不出默认中文
-      'var SUP=["zh","en","ja","es","fr","de","ru","pt"],pref="zh";' +
-      'for(var j=0;j<out.length;j++){' +
-      'var p=String(out[j]).toLowerCase().split("-")[0];' +
-      'if(SUP.indexOf(p)>=0){pref=p;break}}' +
       'if(!out.length)out=["zh-CN","zh","en"];' +
-      // 优先用安装时由 postinst 注入的系统语言。
-      // Gecko 的 navigator.languages 在 iOS 上不一定反映系统设置
-      // （CFBundleLocalizations 声明了也未必生效），所以兜底要硬一点。
-      'if(window.__DSH_FORCED_LANG__){pref=window.__DSH_FORCED_LANG__}' +
+      // 语言以「安装时注入的系统语言」为准，没有就用中文。
+      //
+      // 为什么不先看 navigator：Gecko 在 iOS 上实测一律报 en-US
+      // （即使 Info.plist 声明了 CFBundleLocalizations），
+      // 按 navigator 判断会永远得到英文 —— 用户系统是中文也没用。
+      // 所以 navigator 只用来填 languages 数组，preference 只看注入值。
+      'var pref=window.__DSH_FORCED_LANG__||"zh";' +
       'return {languages:out,preference:pref}},' +
       'onChange:function(){return function(){}}};' +
       'if(!window.dshOnboarding)window.dshOnboarding={' +

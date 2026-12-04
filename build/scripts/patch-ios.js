@@ -178,19 +178,18 @@ PATCHES.push({
 PATCHES.push({
   name: '目录浏览器起点改为工作区目录',
   file: '@deepseek-ai/dsh-host-directory-picker-browse/lib/index.js',
+  // ⚠ 这个文件是 ESM（顶部 import { stat } from "node:fs/promises"、
+  // import { homedir } from "node:os"），**不能用 require** —— 否则运行时
+  // 报 "require is not defined"。这里复用已有的 import。
+  // list() 本身是 async，所以可以 await stat()。
   old: `\t\tconst home = homedir();`,
   new: `\t\t// dsh-iOS: 起点优先用工作区预留目录，别再让用户从 /var/mobile 翻过来。
-\t\tconst home = (() => {
-\t\t\tconst fs = require("node:fs");
-\t\t\tconst candidates = [
-\t\t\t\t"/var/mobile/Media/deepseek-harness/workspaces",
-\t\t\t\trequire("node:os").homedir(),
-\t\t\t];
-\t\t\tfor (const c of candidates) {
-\t\t\t\ttry { if (fs.statSync(c).isDirectory()) return c; } catch {}
-\t\t\t}
-\t\t\treturn require("node:os").homedir();
-\t\t})();`,
+\t\t// 复用文件顶部已 import 的 stat / homedir（ESM 里没有 require）。
+\t\tlet home = homedir();
+\t\ttry {
+\t\t\tconst ws = "/var/mobile/Media/deepseek-harness/workspaces";
+\t\t\tif ((await stat(ws)).isDirectory()) home = ws;
+\t\t} catch {}`,
   marker: 'dsh-iOS: 起点优先用工作区预留目录',
   check: 'cjs',
 });
