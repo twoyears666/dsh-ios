@@ -52,16 +52,17 @@ jobs:
           # 两个版本号，别混：
           #   KERNEL  —— 上游 dsh 的 npm 版本，必须和 npm 上真实存在的一致，
           #              否则 `npm install @deepseek-ai/dsh@<版本>` 会失败
-          #   PKG_BASE—— 我们这层移植的版本号（deb 版本、界面上显示的 getVersion）
+          #   PKGVER  —— 我们这层移植的版本号（deb 版本、界面上的 getVersion）
+          #
+          # PKGVER 现在是干净版本号，不带 +ios1.g<sha>.<n> 后缀。
+          # 好处：界面上显示的就是 1.0.0pre-1，不会拖一串构建标识。
+          # 代价：同一个版本号重复构建时 dpkg 不会自动升级，
+          #       重装要 `dpkg -i --force-reinstall` 或先卸载。
           KERNEL="${{ github.event.inputs.dsh_version || '0.2.2-rc.5' }}"
-          PKG_BASE="1.0.0"
-          SHA=$(echo "${{ github.sha }}" | cut -c1-7)
           if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
-            # 打 tag 时 tag 就是权威（例如 v1.0.0 → 1.0.0+ios1）
-            PKG_BASE="${GITHUB_REF_NAME#v}"
-            PKGVER="${PKG_BASE}+ios1"
+            PKGVER="${GITHUB_REF_NAME#v}"     # 打 tag 时 tag 就是权威
           else
-            PKGVER="${PKG_BASE}+ios1.g${SHA}.${{ github.run_number }}"
+            PKGVER="1.0.0pre-1"
           fi
           echo "kernel=$KERNEL" >> "$GITHUB_OUTPUT"
           echo "pkgver=$PKGVER"  >> "$GITHUB_OUTPUT"
