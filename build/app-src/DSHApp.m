@@ -127,7 +127,8 @@ static NSInteger DSHProbeStatus(void) {
 
     // 记录这个包内嵌的是哪个 embed-kit —— 出问题时能直接对上
     // gecko-shell 的 commit，不用再猜「是不是 kit 版本不对」。
-    NSString *kitShaPath = [kInstall stringByAppendingPathComponent:@"gecko-kit.sha"];
+    NSString *kitShaPath = [[[NSBundle mainBundle] bundlePath]
+                            stringByAppendingPathComponent:@"gecko-kit.sha"];
     NSString *kitSha = [NSString stringWithContentsOfFile:kitShaPath
                                                  encoding:NSUTF8StringEncoding
                                                     error:NULL];

@@ -192,6 +192,13 @@ if [ -n "$EMBED" ] && [ -d "$EMBED/Frameworks/GeckoView.framework" ]; then
         warn "  嵌入包里没有 Reynard Helper.appex，引擎进程会缺失"
     fi
 
+    # 记录用的是哪个 embed-kit —— 写进 App bundle，
+    # 这样它会随 artifact 一起走到打包 job（build/embed 不会）。
+    if [ -f "$EMBED/GIT_SHA" ]; then
+        cp "$EMBED/GIT_SHA" "$APP/gecko-kit.sha" 2>/dev/null \
+            && log "  ✓ Gecko kit SHA: $(cat "$APP/gecko-kit.sha")"
+    fi
+
     # GeckoShell.framework（我们的 Swift 封装层）由 gecko-shell 的 CI 编译，
     # 已经包含在 embed-kit 的 Frameworks/ 里，这里随整个目录一起拷过来。
     #

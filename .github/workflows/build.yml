@@ -441,12 +441,6 @@ jobs:
               fi
           fi
 
-          # 记录用的是哪个 embed-kit —— 出问题时能直接对上 gecko-shell 的 commit
-          if [ -f build/embed/KIT_SHA ]; then
-              install -m 644 build/embed/KIT_SHA "$JB/usr/lib/dsh/gecko-kit.sha"
-              echo "已写入 gecko-kit.sha: $(cat build/embed/KIT_SHA)"
-          fi
-
           # entitlements 供设备端 ldid 补签（运行时和 App 各一份）
           install -m 644 build/app-src/entitlements.plist "$JB/usr/lib/dsh/entitlements.plist"
           if [ -d "$JB/Applications/DSH.app" ]; then
