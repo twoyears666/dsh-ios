@@ -164,13 +164,18 @@ static NSInteger DSHProbeStatus(void) {
 @property (nonatomic, assign) int spawnRC;
 @property (nonatomic, assign) pid_t spawnPID;
 @property (nonatomic, copy)   NSString *nodePathUsed;
-/// 是否已经活跃过一次。启动时 sceneDidBecomeActive 也会触发，
-/// 用它区分「首次启动」和「真的从后台回来」。
-@property (nonatomic, assign) BOOL hasBeenActive;
 /// 从后台回到前台时的恢复：重新探测内核、必要时重建 Gecko 视图。
 /// 没有它的话，App 回前台时 poll 会因为 presented==YES 直接返回，
 /// 界面停在一个不再刷新的旧视图上（看起来像「内核没起来」）。
 - (void)handleBecameActive;
+/// handleBecameActive 的「拿到探测结果之后」部分（探测在后台线程做）。
+- (void)handleBecameActiveWithCode:(NSInteger)code;
+/// poll 的「拿到探测结果之后」部分（探测在后台线程做）。
+- (void)pollWithCode:(NSInteger)code;
+/// 是否已有一次探测在路上。异步化之后必须防重入：
+/// 探测最坏 1.2 秒，而 poll 每 1.5 秒递归一次，两者会重叠 ——
+/// 重叠会导致 tries 重复自增、探测风暴，日志也会乱。
+@property (nonatomic, assign) BOOL probing;
 @end
 
 @implementation DSHRootVC
@@ -639,8 +644,39 @@ static NSInteger DSHProbeStatus(void) {
         return;
     }
 
+    // ⚠ 探测放到后台队列。
+    //
+    // 裸 socket 用 SO_RCVTIMEO 是**阻塞**的：连不上要等 200ms，
+    // 连上了但服务端不响应要等 1s。poll 本来跑在主线程（靠
+    // dispatch_after 递归），直接在这里探测会卡住 UI —— 每次最多
+    // 1.2 秒，而探测是每 1.5 秒一次的循环，等于界面持续掉帧。
+    //
+    // 之前的 NSURLConnection sendSynchronousRequest 同样在主线程，
+    // 但它会被系统在 runloop 里分片处理，不像裸 socket 这样死等。
+    // 换成 socket 后必须显式挪到后台。
+    //
+    // 防重入：异步化之后，探测（最坏 1.2s）和下一次 poll（1.5s 后）
+    // 可能重叠。重叠会让 tries 重复自增、并发探测互相打架。
+    if (self.probing) {
+        DSHLog(@"探测仍在进行，跳过本次");
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{ [self poll]; });
+        return;
+    }
+    self.probing = YES;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSInteger probeCode = DSHProbeStatus();
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self.probing = NO;
+            [self pollWithCode:probeCode];
+        });
+    });
+}
+
+/// poll 的「拿到探测结果之后」部分。抽出来是因为探测已经异步了。
+- (void)pollWithCode:(NSInteger)code {
+    if (self.presented) { return; }
     self.tries += 1;
-    NSInteger code = DSHProbeStatus();
     DSHLog(@"探测 #%ld → HTTP %ld", (long)self.tries, (long)code);
     if (code >= 200 && code < 400) {
         self.presented = YES;
@@ -717,21 +753,47 @@ static NSInteger DSHProbeStatus(void) {
 ///   2. 活着就重新加载页面（Gecko 重新走一遍加载，拿最新的会话状态）
 ///      死了就走正常的启动流程
 - (void)handleBecameActive {
-    // 首次启动时 sceneDidBecomeActive 也会触发，但那时内核正在启动，
-    // 不该走「回前台恢复」这条路 —— 否则会和 startKernel 抢着探测。
-    // 用 hasBeenActive 记住「已经活跃过一次」，第一次只记录不动作。
-    if (!self.hasBeenActive) {
-        self.hasBeenActive = YES;
-        DSHLog(@"首次活跃（启动中），跳过回前台恢复");
-        return;
-    }
-    // 内核正在启动 / 重启：等它自己跑完，别插一脚
-    if (self.restartingKernel || self.starting) {
-        DSHLog(@"内核正在启动/重启，跳过回前台恢复");
+    // 什么时候该跳过？
+    //
+    // 只有一种：**正在启动且还没渲染过**。这时 poll 循环正在跑，
+    // 我们插一脚只会和它抢。
+    //
+    // ⚠ 注意不能只看 starting —— 它只维持 3 秒（startKernel 里的
+    // 防重入定时器），而内核真正就绪可能要 20-50 秒（真机日志实测）。
+    // 用户在那 3 秒之后切后台再回来，starting 已经是 NO。
+    //
+    // ⚠ 也不能用「kernelPid > 0」判断「内核活着」—— 内核是 detached 的，
+    // pidfile 里的 pid 在它整个生命周期内都有效。如果拿它当「已就绪」，
+    // 已渲染的场景会永远跳过恢复，等于没修。
+    //
+    // 正确判据：还没渲染过（!presented）且正在启动 → 跳过。
+    // 已经渲染过 → 一定要走恢复（这正是「回前台画面不刷新」的场景）。
+    if (!self.presented && (self.starting || self.restartingKernel)) {
+        DSHLog(@"内核正在启动且未渲染，跳过回前台恢复");
         return;
     }
     DSHLog(@"回到前台，检查内核与渲染视图");
-    NSInteger code = DSHProbeStatus();
+
+    // 探测必须在后台线程 —— 裸 socket 会阻塞最多 1.2 秒，
+    // 而 sceneDidBecomeActive 是主线程回调，卡住会触发系统的
+    // "scene did not become active in time" 甚至被 watchdog 杀掉。
+    if (self.probing) {
+        DSHLog(@"探测仍在进行，回前台恢复延后 1 秒");
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{ [self handleBecameActive]; });
+        return;
+    }
+    self.probing = YES;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSInteger probeCode = DSHProbeStatus();
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self.probing = NO;
+            [self handleBecameActiveWithCode:probeCode];
+        });
+    });
+}
+
+- (void)handleBecameActiveWithCode:(NSInteger)code {
     DSHLog(@"前台探测 → HTTP %ld", (long)code);
 
     if (code >= 200 && code < 400) {
