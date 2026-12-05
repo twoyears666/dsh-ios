@@ -1,4 +1,6 @@
 # 构建产物
+# PTY helper 是编译产物（CI 用 iOS SDK 现编），不要提交
+build/shims/node-pty-ios/pty_helper
 build/work/
 build/root/
 build/dist/*.deb

@@ -62,7 +62,7 @@ jobs:
           if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
             PKGVER="${GITHUB_REF_NAME#v}"     # 打 tag 时 tag 就是权威
           else
-            PKGVER="1.0.0-rc9"
+            PKGVER="1.0.0-rc10"
           fi
           echo "kernel=$KERNEL" >> "$GITHUB_OUTPUT"
           echo "pkgver=$PKGVER"  >> "$GITHUB_OUTPUT"
@@ -292,6 +292,36 @@ jobs:
       - name: 打 iOS 补丁
         run: node build/scripts/patch-ios.js build/work/npm/node_modules
 
+      - name: 编译 PTY helper（真终端必需）
+        run: |
+          # node-pty 是原生 addon，iOS 没有预编译产物。我们用 C helper
+          # 开真 PTY —— 管道模拟会让 bash 报 "no job control"、
+          # 让 zsh 的 zle 完全不读键（表现为「中文只能看到拼音」）。
+          #
+          # 用 iOS SDK 交叉编译，确保 ABI 与设备一致。
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          SRC=build/work/npm/node_modules/node-pty/pty_helper.c
+          OUT=build/work/npm/node_modules/node-pty/pty_helper
+
+          # prune 把 node-pty 整包换成了 shims/node-pty-ios，
+          # 所以源码在 shim 目录里
+          SRC=build/shims/node-pty-ios/pty_helper.c
+          test -f "$SRC" || { echo "❌ 找不到 $SRC"; exit 1; }
+
+          xcrun --sdk iphoneos clang \
+            -isysroot "$SDK" \
+            -arch arm64 \
+            -miphoneos-version-min=14.0 \
+            -O2 -Wall \
+            -o "$OUT" "$SRC"
+          chmod 755 "$OUT"
+
+          # 校验：必须是 arm64 Mach-O，且符号可解析
+          file "$OUT"
+          file "$OUT" | grep -q 'Mach-O 64-bit executable arm64' \
+            || { echo "❌ pty_helper 不是 arm64 Mach-O"; exit 1; }
+          echo "✅ pty_helper 编译完成 ($(wc -c < "$OUT") 字节)"
+
       - name: 组装 payload
         run: |
           JB=build/root/var/jb
@@ -375,7 +405,7 @@ jobs:
             echo "❌ 终端：进程检查器不认 ios（终端会直接报错）"; fail=1
           fi
 
-          # ⑤ node-pty：iOS 没有 pty.node，必须装纯 JS shim。
+          # ⑤ node-pty：iOS 没有 pty.node，必须装纯 JS shim + C helper。
           #    缺了会报 "terminals are unavailable because node-pty
           #    cannot be loaded: Cannot find module 'node-pty'"。
           # ⚠ 必须转成绝对路径：require() 不认裸相对路径
@@ -388,6 +418,24 @@ jobs:
           fi
           if [ -f "$NM/node-pty/pty.node" ]; then
             echo "❌ 终端：node-pty 里混进了原生 pty.node"; fail=1
+          fi
+
+          # PTY helper：没有它就只能退回管道模拟，
+          # 表现是 bash 报 "no job control"、zsh 完全收不到按键。
+          if [ -x "$NM/node-pty/pty_helper" ]; then
+            if file "$NM/node-pty/pty_helper" | grep -q 'Mach-O 64-bit executable arm64'; then
+              echo "✅ 终端：pty_helper 是 arm64 可执行"
+            else
+              echo "❌ 终端：pty_helper 不是 arm64 Mach-O"; fail=1
+            fi
+          else
+            echo "❌ 终端：缺 pty_helper（终端会退回管道，zsh 输入不了）"; fail=1
+          fi
+          if node -e 'process.exit(require(process.argv[1]).usingRealPty()?0:1)' \
+                 "$(cd "$NM" && pwd)/node-pty" 2>/dev/null; then
+            echo "✅ 终端：node-pty shim 报告使用真 PTY"
+          else
+            echo "❌ 终端：node-pty shim 没找到 helper"; fail=1
           fi
 
           # ⑥ ps 路径：MacProcessInspector 写死 /bin/ps，iOS 上没有，
