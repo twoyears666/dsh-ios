@@ -505,6 +505,23 @@ Maintainer: local build <dsh@localhost>
 Installed-Size: $INSTALLED_SIZE
 Depends: firmware (>= 14.0), ca-certificates, uikittools, libiosexec1
 Recommends: git, ripgrep, bash
+# ⚠ bash 只放 Recommends，**故意不放 Depends**。
+#
+# 想放 Depends 的理由很充分：终端和 bash 工具都直接 exec bash，
+# 而 Procursus 的 bash 5.2 是动态链接的（Pre-Depends 里有
+# dash / libreadline8 / profile.d / debianutils），装到残缺的 bash
+# 启动就 SIGSEGV —— 真机上的 139 很可能就是这个。
+#
+# 但放 Depends 的代价更大：
+#   · dpkg 会因为依赖不满足**拒绝安装**，或装到一半失败
+#   · 一旦进「半配置」状态，Sileo/dpkg 全部瘫痪，用户连修复工具都装不了
+#   · 这台设备已经因为维护者脚本坏过两次 dpkg，不能再冒这个险
+#
+# 所以改成「软依赖 + 运行时兜底」：
+#   · postinst 做 bash 体检，把版本/依赖库状态写进安装日志
+#   · App 的 detectedShell 按 bash → zsh → sh 顺序探测，
+#     bash 不可用时自动退到 zsh（zsh 已验证完全可用）
+#   · 用户想用 bash 就在 Sileo 里手动装 bash，apt 会连带装齐依赖
 Suggests: openssh-server
 Description: DeepSeek Harness CLI for rootless jailbroken iOS
  Self-contained DSH runtime: bundles Node.js 24.19.0 (arm64, iOS) plus the

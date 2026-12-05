@@ -62,7 +62,7 @@ jobs:
           if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
             PKGVER="${GITHUB_REF_NAME#v}"     # 打 tag 时 tag 就是权威
           else
-            PKGVER="1.0.0-rc21"
+            PKGVER="1.0.0-rc22"
           fi
           echo "kernel=$KERNEL" >> "$GITHUB_OUTPUT"
           echo "pkgver=$PKGVER"  >> "$GITHUB_OUTPUT"
@@ -695,6 +695,29 @@ jobs:
         run: |
           mkdir -p build/dist
           python3 build/tools/mkdeb.py build/root "build/dist/com.twoyears.dsh_${{ needs.version.outputs.pkgver }}_iphoneos-arm64.deb"
+
+      - name: 断言 bash 依赖策略
+        run: |
+          # bash 放 Recommends（软依赖）是**故意的**：
+          # 放 Depends 会让 dpkg 在依赖不满足时拒绝安装 / 半配置，
+          # 而半配置会让 Sileo/dpkg 全部瘫痪。这台设备已经因为
+          # 维护者脚本坏过两次 dpkg。
+          #
+          # 代价用运行时兜底补偿：App 的 detectedShell 按
+          # bash → zsh → sh 探测，bash 不可用时自动退到 zsh。
+          DEB=$(ls build/dist/*.deb | head -1)
+          CTL=$(ar p "$DEB" control.tar.* | tar -xO ./control 2>/dev/null)
+          echo "$CTL" | grep -E '^(Package|Version):'
+          if echo "$CTL" | grep -q '^Depends:.*bash'; then
+            echo "❌ bash 出现在 Depends 里 —— 依赖不满足时会让 dpkg 半配置"
+            exit 1
+          fi
+          echo "✅ bash 不在 Depends（不会因缺 bash 阻断安装）"
+          if echo "$CTL" | grep -q '^Recommends:.*bash'; then
+            echo "✅ bash 在 Recommends（Sileo 会提示安装）"
+          else
+            echo "⚠ bash 不在 Recommends，用户不会被告知需要它"
+          fi
 
       - name: 验证 deb
         run: |

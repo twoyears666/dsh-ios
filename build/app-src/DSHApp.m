@@ -172,6 +172,12 @@ static NSInteger DSHProbeStatus(void) {
 - (void)handleBecameActiveWithCode:(NSInteger)code;
 /// poll 的「拿到探测结果之后」部分（探测在后台线程做）。
 - (void)pollWithCode:(NSInteger)code;
+/// shell 自检：不只是「文件可执行」，而是真跑一次 `-c 'echo ok'`。
+/// 真机上 bash 可能文件在、权限对，但动态库缺失一跑就 SIGSEGV。
+- (BOOL)shellIsUsable:(NSString *)path;
+- (NSString *)detectedShell;
+- (NSString *)detectedPs;
+- (NSString *)systemLanguage;
 /// 是否已有一次探测在路上。异步化之后必须防重入：
 /// 探测最坏 1.2 秒，而 poll 每 1.5 秒递归一次，两者会重叠 ——
 /// 重叠会导致 tries 重复自增、探测风暴，日志也会乱。
@@ -446,6 +452,33 @@ static NSInteger DSHProbeStatus(void) {
 ///
 /// 顺序有讲究：优先 bash（dsh 终端按 bash 方言起），再 zsh，再 sh/dash。
 /// 全部失败时返回 /var/jb/bin/sh，让上层报一条能看懂的路径。
+/// 检查一个 shell 二进制是否真的可用（不只是「文件存在且可执行」）。
+///
+/// 为什么需要：真机上侧拉终端开 bash 直接 SIGSEGV(139)，而 zsh 正常。
+/// Procursus 的 bash 5.2 是**动态链接**的（Pre-Depends 里有
+/// libreadline8 / libncursesw6 / libiosexc 等），依赖不齐时文件
+/// 存在、权限也对，但一跑就崩。
+///
+/// 所以用 `-c 'echo ok'` 做一次真实自检：只有退出码 0 且输出含 ok
+/// 才算可用。这一步不依赖 tty，不会触发交互模式的崩溃路径。
+- (BOOL)shellIsUsable:(NSString *)path {
+    if (path.length == 0) return NO;
+    if (![[NSFileManager defaultManager] isExecutableFileAtPath:path]) return NO;
+
+    // 复用 DSHShell 的 posix_spawn + 管道捕获（iOS 没有 NSTask）。
+    // 用 -c 'echo ok' 做真实自检：不依赖 tty，不会触发交互模式
+    // 的崩溃路径，但足以发现「动态库缺失」这类问题 ——
+    // 那种情况下二进制存在、权限也对，一跑就崩。
+    NSString *out = [DSHShell run:path
+                             args:@[@"-c", @"echo dsh_shell_ok"]
+                          timeout:3];
+    BOOL ok = [out containsString:@"dsh_shell_ok"];
+    if (!ok) {
+        DSHLog(@"[shell] %@ 自检失败，输出: %@", path, out);
+    }
+    return ok;
+}
+
 - (NSString *)detectedShell {
     static NSString *cached = nil;
     if (cached != nil) return cached;
@@ -458,13 +491,30 @@ static NSInteger DSHProbeStatus(void) {
         @"/bin/bash", @"/bin/zsh",
         @"/usr/bin/bash", @"/usr/bin/zsh",
     ];
+    // 第一轮：只接受**自检通过**的 shell。
+    //
+    // 为什么不只看 isExecutableFileAtPath：真机上 bash 文件在、权限对，
+    // 但一跑就 SIGSEGV(139) —— Procursus 的 bash 5.2 是动态链接的，
+    // 缺 libreadline8 之类就崩。只看文件属性会把坏的 bash 选中，
+    // 然后终端和 agent 的 bash 工具全废。
     for (NSString *c in candidates) {
-        if ([[NSFileManager defaultManager] isExecutableFileAtPath:c]) {
-            DSHLog(@"探测到 shell: %@", c);
+        if ([self shellIsUsable:c]) {
+            DSHLog(@"探测到可用 shell: %@", c);
             cached = c;
             return cached;
         }
     }
+
+    // 第二轮：自检全失败时，退回「至少存在且可执行」的那个，
+    // 保证内核还有个 SHELL 可用（总比空着好）。
+    for (NSString *c in candidates) {
+        if ([[NSFileManager defaultManager] isExecutableFileAtPath:c]) {
+            DSHLog(@"⚠ 没有自检通过的 shell，退回 %@（可能不稳定）", c);
+            cached = c;
+            return cached;
+        }
+    }
+
     DSHLog(@"⚠ 没有探测到可用的 shell，退回 /var/jb/bin/sh");
     cached = @"/var/jb/bin/sh";
     return cached;

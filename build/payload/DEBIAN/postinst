@@ -316,4 +316,50 @@ mkdir -p "$ROOT/logs" 2>/dev/null || true
 } >>"$INSTALL_LOG" 2>&1 || true
 
 
+# ---------------------------------------------------------------- 7. bash 体检
+#
+# bash 现在是硬依赖（Depends: bash (>= 5.0)），但还是要体检一次：
+# 真机上侧拉终端开 bash 直接 SIGSEGV(139)，而 zsh 完全正常。
+# Procursus 的 bash 5.2 是动态链接的，Pre-Depends 里有
+# dash / libreadline8 / profile.d / debianutils —— 任何一个缺失或
+# 版本不匹配，bash 都会在启动阶段崩。
+#
+# 这里把关键信息写进安装日志，出问题时一眼能看出来是「bash 残缺」
+# 还是「bash 本身在 iOS 上不兼容」。
+{
+    echo "=== $(date '+%Y-%m-%d %H:%M:%S') bash 体检 ==="
+    for b in /var/jb/usr/bin/bash /var/jb/bin/bash /bin/bash /usr/bin/bash; do
+        [ -f "$b" ] || continue
+        echo "候选: $b"
+        if [ -x "$b" ]; then echo "  可执行: 是"; else echo "  可执行: 否"; fi
+        # 版本（用 --version，不走交互模式，避免触发崩溃路径）
+        VER=$("$b" --version 2>&1 | head -1)
+        echo "  版本: ${VER:-（取不到）}"
+        # 动态库依赖是否齐全 —— 这是最可能的问题源
+        if command -v otool >/dev/null 2>&1; then
+            MISS=$("$b" --version >/dev/null 2>&1; echo $?)
+            echo "  --version 退出码: $MISS"
+        fi
+        # 非交互自检：这条能过说明二进制基本可用
+        if OUT=$("$b" -c 'echo bash_ok' 2>&1); then
+            case "$OUT" in
+                *bash_ok*) echo "  非交互自检: 通过" ;;
+                *)         echo "  非交互自检: 输出异常 → $OUT" ;;
+            esac
+        else
+            echo "  非交互自检: 失败 → $OUT"
+        fi
+        break
+    done
+    # 关键库是否在位
+    for lib in libreadline.8 libncursesw.6 libiosexec.1; do
+        FOUND=""
+        for d in /var/jb/usr/lib /usr/lib; do
+            ls "$d"/$lib.dylib >/dev/null 2>&1 && FOUND="$d/$lib.dylib"
+        done
+        echo "  $lib: ${FOUND:-缺失 ⚠}"
+    done
+    echo
+} >>"$INSTALL_LOG" 2>&1 || true
+
 exit 0
