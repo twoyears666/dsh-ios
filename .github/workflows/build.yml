@@ -62,7 +62,7 @@ jobs:
           if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
             PKGVER="${GITHUB_REF_NAME#v}"     # 打 tag 时 tag 就是权威
           else
-            PKGVER="1.0.0-rc7"
+            PKGVER="1.0.0-rc8"
           fi
           echo "kernel=$KERNEL" >> "$GITHUB_OUTPUT"
           echo "pkgver=$PKGVER"  >> "$GITHUB_OUTPUT"
@@ -378,8 +378,10 @@ jobs:
           # ⑤ node-pty：iOS 没有 pty.node，必须装纯 JS shim。
           #    缺了会报 "terminals are unavailable because node-pty
           #    cannot be loaded: Cannot find module 'node-pty'"。
-          if node -e 'require(process.argv[1]).spawn' \
-                 "$NM/node-pty" 2>/dev/null; then
+          # ⚠ 必须转成绝对路径：require() 不认裸相对路径
+          #   （"build/work/..." 会被当成包名解析 → MODULE_NOT_FOUND）
+          NPTY="$(cd "$NM" && pwd)/node-pty"
+          if node -e 'require(process.argv[1]).spawn' "$NPTY" 2>/dev/null; then
             echo "✅ 终端：node-pty shim 可加载"
           else
             echo "❌ 终端：node-pty 缺失或不可加载（侧拉终端会报错）"; fail=1

@@ -60,8 +60,15 @@ class IOSProcess extends EventEmitter {
       cwd: options.cwd,
       env: options.env,
       stdio: ['pipe', 'pipe', 'pipe'],
-      // detached 让子进程成为进程组 leader，kill 时能带走整棵树
-      detached: false,
+      // detached 让子进程成为进程组 leader（setsid），
+      // kill(-pid) 才能带走整棵树。
+      //
+      // 这里原本写的是 false，与注释矛盾：子进程不是组长，
+      // kill(-pid) 直接 ESRCH，只能退到 kill(pid) —— 而真正的 PTY
+      // 语义是「杀整个前台进程组」。dsh 的 stopShell 会先 SIGTERM
+      // 再 SIGKILL，若只杀顶层 shell，它拉起的子进程会变成孤儿
+      // 继续占着管道，表现为「终端关不掉 / 输出还在刷」。
+      detached: true,
     });
 
     this.pid = this._child.pid;
@@ -94,11 +101,15 @@ class IOSProcess extends EventEmitter {
         finish();
       } else {
         let pending = 2;
-        const done = () => { if (--pending === 0) finish(); };
+        // finish 只能跑一次：两条 end 都到 + 200ms 兜底三者是竞态，
+        // 不加这个闸门会在某些时序下重复 emit exit。
+        let settled = false;
+        const settle = () => { if (settled) return; settled = true; finish(); };
+        const done = () => { if (--pending === 0) settle(); };
         this._child.stdout.once('end', done);
         this._child.stderr.once('end', done);
-        // 兜底：200ms 后强制上报
-        setTimeout(() => { if (!this._exited0) { this._exited0 = true; finish(); } }, 200);
+        // 兜底：200ms 后强制上报（防止某个流永远不 end）
+        setTimeout(settle, 200);
       }
     });
   }
