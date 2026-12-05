@@ -62,7 +62,7 @@ jobs:
           if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
             PKGVER="${GITHUB_REF_NAME#v}"     # 打 tag 时 tag 就是权威
           else
-            PKGVER="1.0.0-rc23"
+            PKGVER="1.0.0-rc24"
           fi
           echo "kernel=$KERNEL" >> "$GITHUB_OUTPUT"
           echo "pkgver=$PKGVER"  >> "$GITHUB_OUTPUT"
@@ -709,7 +709,13 @@ jobs:
           # ar 不支持通配成员名，先列出来再取（控制包可能是 .xz/.gz/.zst）
           MEMBER=$(ar t "$DEB" | grep '^control\.tar\.' | head -1)
           test -n "$MEMBER" || { echo "❌ deb 里没有 control.tar.*"; exit 1; }
-          CTL=$(ar p "$DEB" "$MEMBER" | tar -xO ./control 2>/dev/null)
+          # ⚠ 不要用 `ar p | tar -xO` 管道：tar 读完就关管道，
+          # ar 写剩余字节时收到 SIGPIPE，退出码 2 让整个断言失败。
+          # 先落到临时文件再解。
+          TMPD=$(mktemp -d)
+          ar p "$DEB" "$MEMBER" > "$TMPD/control.tar"
+          CTL=$(tar -xf "$TMPD/control.tar" -C "$TMPD" ./control 2>/dev/null; cat "$TMPD/control" 2>/dev/null)
+          rm -rf "$TMPD"
           echo "$CTL" | grep -E '^(Package|Version):'
           if echo "$CTL" | grep -q '^Depends:.*bash'; then
             echo "❌ bash 出现在 Depends 里 —— 依赖不满足时会让 dpkg 半配置"
