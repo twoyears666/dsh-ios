@@ -62,7 +62,7 @@ jobs:
           if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
             PKGVER="${GITHUB_REF_NAME#v}"     # 打 tag 时 tag 就是权威
           else
-            PKGVER="1.0.0-rc22"
+            PKGVER="1.0.0-rc23"
           fi
           echo "kernel=$KERNEL" >> "$GITHUB_OUTPUT"
           echo "pkgver=$PKGVER"  >> "$GITHUB_OUTPUT"
@@ -706,7 +706,10 @@ jobs:
           # 代价用运行时兜底补偿：App 的 detectedShell 按
           # bash → zsh → sh 探测，bash 不可用时自动退到 zsh。
           DEB=$(ls build/dist/*.deb | head -1)
-          CTL=$(ar p "$DEB" control.tar.* | tar -xO ./control 2>/dev/null)
+          # ar 不支持通配成员名，先列出来再取（控制包可能是 .xz/.gz/.zst）
+          MEMBER=$(ar t "$DEB" | grep '^control\.tar\.' | head -1)
+          test -n "$MEMBER" || { echo "❌ deb 里没有 control.tar.*"; exit 1; }
+          CTL=$(ar p "$DEB" "$MEMBER" | tar -xO ./control 2>/dev/null)
           echo "$CTL" | grep -E '^(Package|Version):'
           if echo "$CTL" | grep -q '^Depends:.*bash'; then
             echo "❌ bash 出现在 Depends 里 —— 依赖不满足时会让 dpkg 半配置"
