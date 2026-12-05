@@ -349,6 +349,10 @@ static NSInteger DSHProbeStatus(void) {
         // 终端 / 登录 shell 用的解释器（见下面 detectedShell 的注释）
         @"SHELL": [self detectedShell],
         @"DSH_SHELL": [self detectedShell],
+        // ps 的绝对路径。dsh 的 MacProcessInspector 把 ps 写死在 /bin/ps，
+        // iOS 上通常不存在（procps 在 /var/jb/usr/bin/ps），
+        // 失败后终端会静默降级：前台进程组解析不出来、活动状态永远 unknown。
+        @"PS": [self detectedPs],
         // 系统语言（zh / en / ...）。Gecko 在 iOS 上把 navigator.languages
         // 报成 en-US，前端自己探测必然算出英文 —— 所以由 App 用 NSLocale
         // 读真值，内核在返回 index.html 时注入 __DSH_FORCED_LANG__。
@@ -409,6 +413,37 @@ static NSInteger DSHProbeStatus(void) {
     }
     DSHLog(@"⚠ 没有探测到可用的 shell，退回 /var/jb/bin/sh");
     cached = @"/var/jb/bin/sh";
+    return cached;
+}
+
+/// 探测 ps 的绝对路径。
+///
+/// dsh 的 MacProcessInspector 把 ps 写死在 /bin/ps。iOS 上那个路径
+/// 通常不存在 —— 越狱环境的 procps 装在 /var/jb/usr/bin/ps
+/// （正好是 kernelEnv PATH 的第一项）。
+///
+/// 找不到时不会崩：foregroundPgid 有 try/catch 返回 undefined，
+/// macProcessTable 的调用方也有 try/catch。但终端会**静默降级** ——
+/// 前台进程组永远解析不出来（Ctrl-C / 信号发不出去），
+/// 活动状态永远是 "unknown"（忙闲指示失效）。所以还是要探测。
+- (NSString *)detectedPs {
+    static NSString *cached = nil;
+    if (cached != nil) return cached;
+
+    NSArray<NSString *> *candidates = @[
+        @"/var/jb/usr/bin/ps", @"/var/jb/bin/ps",
+        @"/usr/bin/ps", @"/bin/ps",
+        @"/var/jb/usr/local/bin/ps", @"/usr/local/bin/ps",
+    ];
+    for (NSString *c in candidates) {
+        if ([[NSFileManager defaultManager] isExecutableFileAtPath:c]) {
+            DSHLog(@"探测到 ps: %@", c);
+            cached = c;
+            return cached;
+        }
+    }
+    DSHLog(@"⚠ 没有探测到 ps，前台进程组/活动状态会失效");
+    cached = @"/bin/ps";
     return cached;
 }
 

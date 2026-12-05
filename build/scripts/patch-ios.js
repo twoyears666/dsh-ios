@@ -178,6 +178,61 @@ PATCHES.push({
   check: 'esm',
 });
 
+// ---------------------------------------------------------------- 2.4e2 ps 路径探测
+//
+// MacProcessInspector 里把 ps 写死在 /bin/ps：
+//     internals.exec("/bin/ps", ["-axo", "pid=,ppid=,lstart="])
+//     internals.exec("/bin/ps", ["-o", "tpgid=", "-p", ...])
+//
+// iOS 上 /bin/ps 通常不存在 —— 越狱环境的 procps 装在 /var/jb/usr/bin/ps
+// （DSHApp.m 的 PATH 里 /var/jb/usr/bin 就是第一项）。
+//
+// 失败模式比较隐蔽：
+//   · foregroundPgid 有 try/catch → 返回 undefined，
+//     于是「前台进程组」永远解析不出来，Ctrl-C / 信号发不出去
+//   · macProcessTable 没兜底，但调用方 inspectActivity 有 try/catch
+//     → 终端能跑，只是活动状态永远 "unknown"（忙/闲指示失效）
+//   · 构造函数里取 rootIdentity 也包了 try/catch
+// 所以不会崩，但会「静默降级」—— 比报错更难查。
+//
+// 由 App 探测一次（PS 环境变量），这里只做字符串取值。
+PATCHES.push({
+  name: 'ps 路径改为探测值',
+  file: '@deepseek-ai/dsh-subprocess-local/lib/runner-launch-*.js',
+  old: `function macProcessTable(internals) {
+\tlet complete = true;
+\treturn {
+\t\trows: internals.exec("/bin/ps", ["-axo", "pid=,ppid=,lstart="]).split("\\n").flatMap((line) => {`,
+  new: `// dsh-iOS: iOS 上 /bin/ps 通常不存在（procps 在 /var/jb/usr/bin/ps）。
+// 由 App 探测后经 PS 注入；这里只做字符串取值。
+const PS_BIN = process.env.PS || process.env.DSH_PS || "/bin/ps";
+function macProcessTable(internals) {
+\tlet complete = true;
+\treturn {
+\t\trows: internals.exec(PS_BIN, ["-axo", "pid=,ppid=,lstart="]).split("\\n").flatMap((line) => {`,
+  marker: 'dsh-iOS: iOS 上 /bin/ps 通常不存在',
+  check: 'esm',
+});
+
+PATCHES.push({
+  name: 'ps tpgid 查询用探测到的路径',
+  file: '@deepseek-ai/dsh-subprocess-local/lib/runner-launch-*.js',
+  old: `\t\t\tconst value = Number(this.internals.exec("/bin/ps", [
+\t\t\t\t"-o",
+\t\t\t\t"tpgid=",
+\t\t\t\t"-p",
+\t\t\t\tString(shellPid)
+\t\t\t]).trim());`,
+  new: `\t\t\t// dsh-iOS: tpgid 也走 PS_BIN（前台进程组解析不出来时 Ctrl-C 发不出去）。\n\t\t\tconst value = Number(this.internals.exec(PS_BIN, [
+\t\t\t\t"-o",
+\t\t\t\t"tpgid=",
+\t\t\t\t"-p",
+\t\t\t\tString(shellPid)
+\t\t\t]).trim());`,
+  marker: 'dsh-iOS: tpgid 也走 PS_BIN',
+  check: 'esm',
+});
+
 // ---------------------------------------------------------------- 2.4f 终端环境真正的源头
 //
 // ⚠ 这是 /bin/sh 的**真正源头**，前面几个补丁都只是兜底。

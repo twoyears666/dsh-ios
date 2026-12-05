@@ -62,7 +62,7 @@ jobs:
           if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
             PKGVER="${GITHUB_REF_NAME#v}"     # 打 tag 时 tag 就是权威
           else
-            PKGVER="1.0.0-rc8"
+            PKGVER="1.0.0-rc9"
           fi
           echo "kernel=$KERNEL" >> "$GITHUB_OUTPUT"
           echo "pkgver=$PKGVER"  >> "$GITHUB_OUTPUT"
@@ -390,7 +390,18 @@ jobs:
             echo "❌ 终端：node-pty 里混进了原生 pty.node"; fail=1
           fi
 
-          # ⑥ 系统语言注入：内核要在返回 index.html 时塞 __DSH_FORCED_LANG__。
+          # ⑥ ps 路径：MacProcessInspector 写死 /bin/ps，iOS 上没有，
+          #    失败后终端静默降级（前台进程组解析不出、活动状态永远 unknown）。
+          PSCNT=$(grep -rc 'internals.exec("/bin/ps"' \
+                    "$NM/@deepseek-ai/dsh-subprocess-local/lib/" 2>/dev/null \
+                  | awk -F: '{s+=$2} END{print s+0}')
+          if [ "$PSCNT" = "0" ]; then
+            echo "✅ 终端：ps 路径已改为探测值"
+          else
+            echo "❌ 终端：还有 $PSCNT 处写死 /bin/ps"; fail=1
+          fi
+
+          # ⑦ 系统语言注入：内核要在返回 index.html 时塞 __DSH_FORCED_LANG__。
           if grep -q 'DSH_SYSTEM_LANG' \
                  "$NM/@deepseek-ai/dsh-host-frontend-static/lib/index.js"; then
             echo "✅ 语言：index.html 按系统语言注入"
