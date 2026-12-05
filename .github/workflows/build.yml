@@ -62,7 +62,7 @@ jobs:
           if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
             PKGVER="${GITHUB_REF_NAME#v}"     # 打 tag 时 tag 就是权威
           else
-            PKGVER="1.0.0-rc6"
+            PKGVER="1.0.0-rc7"
           fi
           echo "kernel=$KERNEL" >> "$GITHUB_OUTPUT"
           echo "pkgver=$PKGVER"  >> "$GITHUB_OUTPUT"
@@ -375,7 +375,20 @@ jobs:
             echo "❌ 终端：进程检查器不认 ios（终端会直接报错）"; fail=1
           fi
 
-          # ⑤ 系统语言注入：内核要在返回 index.html 时塞 __DSH_FORCED_LANG__。
+          # ⑤ node-pty：iOS 没有 pty.node，必须装纯 JS shim。
+          #    缺了会报 "terminals are unavailable because node-pty
+          #    cannot be loaded: Cannot find module 'node-pty'"。
+          if node -e 'require(process.argv[1]).spawn' \
+                 "$NM/node-pty" 2>/dev/null; then
+            echo "✅ 终端：node-pty shim 可加载"
+          else
+            echo "❌ 终端：node-pty 缺失或不可加载（侧拉终端会报错）"; fail=1
+          fi
+          if [ -f "$NM/node-pty/pty.node" ]; then
+            echo "❌ 终端：node-pty 里混进了原生 pty.node"; fail=1
+          fi
+
+          # ⑥ 系统语言注入：内核要在返回 index.html 时塞 __DSH_FORCED_LANG__。
           if grep -q 'DSH_SYSTEM_LANG' \
                  "$NM/@deepseek-ai/dsh-host-frontend-static/lib/index.js"; then
             echo "✅ 语言：index.html 按系统语言注入"

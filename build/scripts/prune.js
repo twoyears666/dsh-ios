@@ -181,12 +181,47 @@ if (fs.existsSync(binDir)) {
   }
 }
 
+// ---------------------------------------------------------------- 原生包 → 纯 JS shim
+//
+// ⚠ 这一段之前只写在 extract.js（本地从 asar 提取的路径）里，
+// CI 走的是 npm install + prune.js，**从来没装过这些 shim**。
+// 后果：真机上侧拉终端报
+//     terminals are unavailable because node-pty cannot be loaded:
+//     Error: Cannot find module 'node-pty'
+//
+// 现在两条路径都走这里，保证产出一致。
+//
+// 为什么必须整包替换而不是打补丁：node-pty 是原生 addon（pty.node），
+// iOS 没有预编译产物，也没有 forkpty/openpty。shims/node-pty-ios 用
+// 两对管道 + posix_spawn 模拟，接口与 node-pty 一致。
+const SHIMS_DIR = path.join(__dirname, '..', 'shims');
+const SHIM_PACKAGES = {
+  // node-pty：iOS 无 pty.node，用管道模拟
+  'node-pty': 'node-pty-ios',
+};
+
+let shimCount = 0;
+for (const [pkg, dir] of Object.entries(SHIM_PACKAGES)) {
+  const src = path.join(SHIMS_DIR, dir);
+  if (!fs.existsSync(src)) {
+    console.error(`❌ 找不到 shim: ${src}`);
+    process.exit(1);
+  }
+  const dest = path.join(NM, pkg);
+  fs.rmSync(dest, { recursive: true, force: true });
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  fs.cpSync(src, dest, { recursive: true });
+  console.log(`  + ${pkg}  ← shims/${dir}（整包替换）`);
+  shimCount++;
+}
+
 // ---------------------------------------------------------------- 报告
 const finalSize = dirSize(NM);
 console.log('\n=== 裁剪完成 ===');
 console.log(`  剔除包:      ${stats.removedPkgs} 个 / ${(stats.removedPkgBytes / 1048576).toFixed(1)} MiB`);
 console.log(`  剔除大文件:  ${stats.removedFiles} 个 / ${(stats.removedFileBytes / 1048576).toFixed(1)} MiB`);
 console.log(`  剔除开发文件: ${stats.removedDev} 个 / ${(stats.removedDevBytes / 1048576).toFixed(1)} MiB`);
+console.log(`  原生 shim:   ${shimCount} 个`);
 console.log(`  最终体积:    ${(finalSize / 1048576).toFixed(1)} MiB`);
 
 // 校验：不应有任何原生模块
