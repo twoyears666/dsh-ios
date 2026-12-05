@@ -319,7 +319,7 @@ jobs:
               "$JB/usr/lib/dsh/node_modules/@deepseek-ai/dsh-web-frontend/dist"
           find "$JB" -name '*.node' -delete
 
-      - name: 断言三个真机回归点已修
+      - name: 断言真机回归点已修
         run: |
           # 这三条都是真机上翻过车的，加断言防止静默回归。
           NM=build/root/var/jb/usr/lib/dsh/node_modules
@@ -364,7 +364,18 @@ jobs:
             echo "❌ 工作区：缺少 DSH_DEFAULT_WORKSPACE 覆盖"; fail=1
           fi
 
-          # ④ 系统语言注入：内核要在返回 index.html 时塞 __DSH_FORCED_LANG__。
+          # ④ iOS 进程检查器：Node 的 iOS 构建报 process.platform="ios"，
+          #    原来只认 linux/darwin/win32 → 侧拉终端一开就 throw
+          #    "terminal inspection is unsupported on platform ios"。
+          #    chunk 名带内容哈希，用通配匹配。
+          if grep -rq 'platform === "darwin" || platform === "ios"' \
+                 "$NM/@deepseek-ai/dsh-subprocess-local/lib/" 2>/dev/null; then
+            echo "✅ 终端：进程检查器已支持 ios"
+          else
+            echo "❌ 终端：进程检查器不认 ios（终端会直接报错）"; fail=1
+          fi
+
+          # ⑤ 系统语言注入：内核要在返回 index.html 时塞 __DSH_FORCED_LANG__。
           if grep -q 'DSH_SYSTEM_LANG' \
                  "$NM/@deepseek-ai/dsh-host-frontend-static/lib/index.js"; then
             echo "✅ 语言：index.html 按系统语言注入"
@@ -373,7 +384,7 @@ jobs:
           fi
 
           [ "$fail" = "0" ] || { echo "❌ 回归断言失败"; exit 1; }
-          echo "✅ 三个真机回归点断言全部通过"
+          echo "✅ 真机回归点断言全部通过"
 
       - name: 生成 DEBIAN 控制文件
         run: |

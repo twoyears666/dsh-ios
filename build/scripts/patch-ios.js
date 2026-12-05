@@ -140,7 +140,45 @@ PATCHES.push({
   check: 'esm',
 });
 
-// ---------------------------------------------------------------- 2.4e 终端环境真正的源头
+// ---------------------------------------------------------------- 2.4e 终端进程检查器支持 ios
+//
+// 真机报错：
+//     subprocess-local: terminal inspection is unsupported on platform ios
+//
+// Node 的 iOS 构建把 process.platform 报成 **"ios"**，既不是 "darwin"
+// 也不是 "linux"。而 createProcessInspector() 只认三个值：
+//     linux / darwin / win32 → 其余全部 throw
+// 于是侧拉终端一开就炸 —— 这是「终端完全用不了」的直接原因。
+//
+// iOS 的进程表能力和 macOS 一样：ps 在 /bin/ps（越狱环境有），
+// 字段也支持 -axo pid=,ppid=,lstart=。所以直接复用 MacProcessInspector。
+//
+// 注意：这里必须**同时**认 "ios" 和 "darwin"，不能只把 "ios" 映射成
+// "darwin" —— 上游其他地方（selectContainmentMode 的告警文案等）
+// 仍然会读到真实值，改写 process.platform 副作用太大。
+//
+// 文件是 rollup 产出的 chunk，名字带内容哈希（runner-launch-CKTiL8M8.js），
+// 上游一升级就变，所以用 * 通配匹配。
+PATCHES.push({
+  name: '进程检查器支持 ios 平台',
+  file: '@deepseek-ai/dsh-subprocess-local/lib/runner-launch-*.js',
+  old: `\tif (platform === "linux") return new LinuxProcessInspector(arch, internals);
+\tif (platform === "darwin") return new MacProcessInspector(internals);
+\tif (platform === "win32") return createWindowsProcessInspector();
+\tthrow new Error(\`subprocess-local: terminal inspection is unsupported on platform \${platform}\`);`,
+  new: `\tif (platform === "linux") return new LinuxProcessInspector(arch, internals);
+\t// dsh-iOS: Node 的 iOS 构建把 process.platform 报成 "ios"，
+\t// 不在原来三个分支里 → 直接 throw，终端完全用不了。
+\t// iOS 的 ps 与 macOS 一致（/bin/ps，-axo pid=,ppid=,lstart=），
+\t// 所以复用 MacProcessInspector。
+\tif (platform === "darwin" || platform === "ios") return new MacProcessInspector(internals);
+\tif (platform === "win32") return createWindowsProcessInspector();
+\tthrow new Error(\`subprocess-local: terminal inspection is unsupported on platform \${platform}\`);`,
+  marker: 'dsh-iOS: Node 的 iOS 构建把 process.platform 报成 "ios"',
+  check: 'esm',
+});
+
+// ---------------------------------------------------------------- 2.4f 终端环境真正的源头
 //
 // ⚠ 这是 /bin/sh 的**真正源头**，前面几个补丁都只是兜底。
 //
@@ -580,47 +618,75 @@ PATCHES.push({
 // ---------------------------------------------------------------- 执行
 let ok = 0, skipped = 0, failed = 0;
 
+// file 支持 * 通配：rollup 产出的 chunk 名带内容哈希
+// （runner-launch-CKTiL8M8.js），上游一升级就变，写死必然失效。
+function expandFiles(pattern) {
+  if (!pattern.includes('*')) return [pattern];
+  const dir = path.dirname(path.join(NM, pattern));
+  const base = path.basename(pattern);
+  const re = new RegExp('^' + base.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*') + '$');
+  let entries;
+  try {
+    entries = fs.readdirSync(dir);
+  } catch {
+    return [];
+  }
+  return entries.filter((f) => re.test(f)).sort().map((f) => path.join(path.dirname(pattern), f));
+}
+
 for (const p of PATCHES) {
-  const full = path.join(NM, p.file);
-  if (!fs.existsSync(full)) {
+  const targets = expandFiles(p.file);
+  if (targets.length === 0) {
     console.warn(`[patch] ⚠ 跳过（文件不存在）: ${p.file}`);
     skipped++;
     continue;
   }
-  let src = fs.readFileSync(full, 'utf8');
+  let touched = false;
+  let already = 0;
+  for (const rel of targets) {
+    const full = path.join(NM, rel);
+    if (!fs.existsSync(full)) continue;
+    let src = fs.readFileSync(full, 'utf8');
 
-  if (src.includes(p.marker)) {
+    if (src.includes(p.marker)) {
+      already++;
+      continue;
+    }
+    if (!src.includes(p.old)) {
+      console.error(`[patch] ✗ 锚点未命中: ${p.name}`);
+      console.error(`        文件: ${rel}`);
+      console.error(`        期望: ${JSON.stringify(p.old.slice(0, 80))}`);
+      failed++;
+      continue;
+    }
+
+    // all: true —— 该模式在文件里可能出现多次（比如同一个包名同时出现在
+    // OPTIONAL_BUNDLES / 另一个清单 / 一个 Set 里），需要全部替换。
+    src = p.all === true ? src.replaceAll(p.old, p.new) : src.replace(p.old, p.new);
+    fs.writeFileSync(full, src, 'utf8');
+    console.log(`[patch] ✓ 已应用: ${p.name}${targets.length > 1 ? ` (${rel})` : ''}`);
+    touched = true;
+  }
+  if (touched) ok++;
+  else if (already === targets.length) {
     console.log(`[patch] ✓ 已打过: ${p.name}`);
     skipped++;
-    continue;
   }
-  if (!src.includes(p.old)) {
-    console.error(`[patch] ✗ 锚点未命中: ${p.name}`);
-    console.error(`        文件: ${p.file}`);
-    console.error(`        期望: ${JSON.stringify(p.old.slice(0, 80))}`);
-    failed++;
-    continue;
-  }
-
-  // all: true —— 该模式在文件里可能出现多次（比如同一个包名同时出现在
-  // OPTIONAL_BUNDLES / 另一个清单 / 一个 Set 里），需要全部替换。
-  src = p.all === true ? src.replaceAll(p.old, p.new) : src.replace(p.old, p.new);
-  fs.writeFileSync(full, src, 'utf8');
-  console.log(`[patch] ✓ 已应用: ${p.name}`);
-  ok++;
 }
 
 // ---------------------------------------------------------------- 语法校验
 if (failed === 0) {
   const { execFileSync } = require('child_process');
   for (const p of PATCHES) {
-    const full = path.join(NM, p.file);
-    if (!fs.existsSync(full)) continue;
-    try {
-      execFileSync(process.execPath, ['--check', full], { stdio: 'pipe' });
-    } catch (e) {
-      console.error(`[patch] ✗ 语法错误: ${p.file}`);
-      failed++;
+    for (const rel of expandFiles(p.file)) {
+      const full = path.join(NM, rel);
+      if (!fs.existsSync(full)) continue;
+      try {
+        execFileSync(process.execPath, ['--check', full], { stdio: 'pipe' });
+      } catch (e) {
+        console.error(`[patch] ✗ 语法错误: ${rel}`);
+        failed++;
+      }
     }
   }
   if (failed === 0) console.log('[patch] ✓ 所有补丁语法校验通过');
