@@ -62,7 +62,7 @@ jobs:
           if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
             PKGVER="${GITHUB_REF_NAME#v}"     # 打 tag 时 tag 就是权威
           else
-            PKGVER="1.0.0-rc12"
+            PKGVER="1.0.0-rc13"
           fi
           echo "kernel=$KERNEL" >> "$GITHUB_OUTPUT"
           echo "pkgver=$PKGVER"  >> "$GITHUB_OUTPUT"
@@ -165,7 +165,7 @@ jobs:
           chmod 755 "$OUT"
 
           file "$OUT"
-          file "$OUT" | grep -q 'Mach-O 64-bit arm64 executable' \
+          file "$OUT" | grep -Eq 'Mach-O 64-bit (executable arm64|arm64 executable)' \
             || { echo "❌ pty_helper 不是 arm64 Mach-O"; exit 1; }
           echo "✅ pty_helper 编译完成 ($(wc -c < "$OUT") 字节)"
 
@@ -444,7 +444,7 @@ jobs:
           # PTY helper：没有它就只能退回管道模拟，
           # 表现是 bash 报 "no job control"、zsh 完全收不到按键。
           if [ -x "$NM/node-pty/pty_helper" ]; then
-            if file "$NM/node-pty/pty_helper" | grep -q 'Mach-O 64-bit arm64 executable'; then
+            if file "$NM/node-pty/pty_helper" | grep -Eq 'Mach-O 64-bit (executable arm64|arm64 executable)'; then
               echo "✅ 终端：pty_helper 是 arm64 可执行"
             else
               echo "❌ 终端：pty_helper 不是 arm64 Mach-O"; fail=1

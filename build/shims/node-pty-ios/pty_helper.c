@@ -60,24 +60,6 @@
 
 extern char **environ;
 
-// 把主端 fd 挪到固定的 3 号，方便 Node 侧直接拿。
-// 返回 0 成功，-1 失败。
-static int move_master_to_fd3(int master) {
-    if (master == 3) {
-        // 已经是 3：清掉 CLOEXEC
-        int flags = fcntl(3, F_GETFD);
-        if (flags < 0) return -1;
-        if (fcntl(3, F_SETFD, flags & ~FD_CLOEXEC) < 0) return -1;
-        return 0;
-    }
-    if (dup2(master, 3) < 0) return -1;
-    close(master);
-    int flags = fcntl(3, F_GETFD);
-    if (flags < 0) return -1;
-    if (fcntl(3, F_SETFD, flags & ~FD_CLOEXEC) < 0) return -1;
-    return 0;
-}
-
 // 设置从端的窗口大小与基础 termios。
 // 不做这一步的话，readline/zle 会按 80x24 且关闭 echo 之类的默认值走，
 // 表现为「能输入但看不到自己打的字」。
@@ -97,7 +79,7 @@ static void configure_slave(int fd, int cols, int rows) {
         tio.c_lflag |= (ISIG | ICANON | ECHO | ECHOE | ECHOK);
         tio.c_cflag |= (CS8 | CREAD);
         tio.c_cc[VINTR] = 3;   // Ctrl-C
-        tio.c_cc[VQUIT] = 28;  // Ctrl-\
+        tio.c_cc[VQUIT] = 28;  /* Ctrl-\ */
         tio.c_cc[VERASE] = 127;
         tio.c_cc[VKILL] = 21;
         tio.c_cc[VEOF] = 4;
