@@ -203,15 +203,30 @@ if (fs.existsSync(indexPath)) {
       'var seen={},out=[];' +
       'for(var i=0;i<L.length;i++){var x=L[i];' +
       'if(x&&!seen[x]){seen[x]=1;out.push(x)}}' +
-      // 认得出的语言就用系统的，认不出默认中文
-      'if(!out.length)out=["zh-CN","zh","en"];' +
-      // 语言以「安装时注入的系统语言」为准，没有就用中文。
+      // ⚠ 关键：强制语言必须排在 languages 的**最前面**，不能只靠 preference。
       //
-      // 为什么不先看 navigator：Gecko 在 iOS 上实测一律报 en-US
-      // （即使 Info.plist 声明了 CFBundleLocalizations），
-      // 按 navigator 判断会永远得到英文 —— 用户系统是中文也没用。
-      // 所以 navigator 只用来填 languages 数组，preference 只看注入值。
+      // 为什么（踩过的坑）：
+      //   LocaleRuntime 构造完之后会调 adopt(host)：
+      //       adopt(host){const section=host.getSnapshot().value;
+      //                   if(section===void 0)return;
+      //                   this.preference=section.preference; ...}
+      //   「设置里没存过语言」时 section.preference 是 undefined，
+      //   于是 this.preference 被**覆盖成 undefined** —— 我们传的
+      //   preference:"zh" 当场丢失。
+      //
+      //   之后 resolveActive() 因为 preference===undefined 直接返回
+      //   provisional，而 provisional 来自 resolveInitialLocale(locales,
+      //   bootstrap.languages)，也就是 navigator.languages。
+      //   Gecko 在 iOS 上实测报 en-US → provisional="en" → 界面英文。
+      //
+      //   这就是「preference 明明给了 zh，界面还是英文」的真正原因。
+      //
+      // 所以：把强制语言塞进 languages 数组第一位。这样即使 preference
+      // 被 adopt() 清掉，provisional 也会算出中文，两条路径都指向 zh。
       'var pref=window.__DSH_FORCED_LANG__||"zh";' +
+      'if(out[0]!==pref){' +
+      'var rest=[];for(var j=0;j<out.length;j++){if(out[j]!==pref)rest.push(out[j])}' +
+      'out=[pref].concat(rest)}' +
       'return {languages:out,preference:pref}},' +
       'onChange:function(){return function(){}}};' +
       'if(!window.dshOnboarding)window.dshOnboarding={' +

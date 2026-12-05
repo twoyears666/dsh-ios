@@ -181,46 +181,33 @@ if [ -d "$APP" ]; then
     fi
 fi
 
-# ---------------------------------------------------------------- 4.9 注入系统语言
+# ---------------------------------------------------------------- 4.9 清理旧的语言注入
 #
-# Gecko 的 navigator.languages 在 iOS 上不一定反映系统设置 ——
-# 即使 Info.plist 声明了 CFBundleLocalizations，实测仍报 en-US，
-# 于是 dsh 前端按英文启动。
+# 历史做法：安装时读 .GlobalPreferences.plist，把系统语言写进 index.html
+# 的 __DSH_FORCED_LANG__。
 #
-# 这里在安装时读一次系统语言，直接写进 index.html：
-#   <script>window.__DSH_FORCED_LANG__="zh"</script>
-# 前端 shim 会优先用它。
+# 那个做法有两个硬伤，已废弃：
+#   ① 判断「是否已注入」用 grep __DSH_FORCED_LANG__，而
+#      patch-web-frontend.js 注入的 bridge 里本来就含有
+#      var pref=window.__DSH_FORCED_LANG__||"zh";
+#      于是 grep 永远命中 → 从来没写过 → 系统中文也显示英文。
+#   ② 依赖 PlistBuddy / plutil，越狱环境不一定有。
 #
-# 读不到就什么都不做（前端会退到 navigator 探测）。
+# 现在改由 App 用 NSLocale 读语言（DSHApp.m systemLanguage），
+# 内核在返回 index.html 时注入（见 patch-ios.js 的 host-frontend-static
+# 补丁）。好处是改系统语言后重启 App 就生效，不用重装。
+#
+# 这里只做一件事：把旧版本可能残留的注入删掉，避免和运行时注入打架。
 {
-    echo "=== $(date '+%Y-%m-%d %H:%M:%S') 注入系统语言 ==="
+    echo "=== $(date '+%Y-%m-%d %H:%M:%S') 清理旧语言注入 ==="
     IDX="$JB/usr/lib/dsh/node_modules/@deepseek-ai/dsh-web-frontend/dist/index.html"
-    GP="/var/mobile/Library/Preferences/.GlobalPreferences.plist"
-    LANG0=""
-    if [ -f "$GP" ]; then
-        if command -v /usr/libexec/PlistBuddy >/dev/null 2>&1; then
-            LANG0=$(/usr/libexec/PlistBuddy -c "Print :AppleLanguages:0" "$GP" 2>/dev/null)
-        fi
-        [ -n "$LANG0" ] || LANG0=$(plutil -extract AppleLanguages.0 raw "$GP" 2>/dev/null)
-    fi
-    # 只取主语言子标签：zh-Hans-CN → zh
-    PRIMARY=$(printf '%s' "$LANG0" | cut -d- -f1 | tr 'A-Z' 'a-z')
-    case "$PRIMARY" in
-        zh|en|ja|es|fr|de|ru|pt) ;;
-        *) PRIMARY="zh" ;;   # 认不出就默认中文
-    esac
-    echo "系统语言: ${LANG0:-（读不到）} → 注入 $PRIMARY"
-    if [ -f "$IDX" ]; then
-        if grep -q "__DSH_FORCED_LANG__" "$IDX" 2>/dev/null; then
-            echo "index.html 已有注入，跳过"
-        else
-            sed -i.bak "s#</head>#<script>window.__DSH_FORCED_LANG__=\"$PRIMARY\"</script></head>#" "$IDX" 2>/dev/null \
-                && echo "已注入 __DSH_FORCED_LANG__=$PRIMARY" \
-                || echo "注入失败（index.html 不可写？）"
-            rm -f "$IDX.bak" 2>/dev/null || true
-        fi
+    if [ -f "$IDX" ] && grep -q "dsh-forced-lang" "$IDX" 2>/dev/null; then
+        sed -i.bak "/dsh-forced-lang/d" "$IDX" 2>/dev/null \
+            && echo "已清理旧注入" \
+            || echo "清理失败（不影响使用，运行时注入仍然生效）"
+        rm -f "$IDX.bak" 2>/dev/null || true
     else
-        echo "找不到 index.html，跳过"
+        echo "无旧注入，跳过"
     fi
     echo
 } >>"$INSTALL_LOG" 2>&1 || true

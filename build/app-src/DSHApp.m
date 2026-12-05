@@ -346,6 +346,16 @@ static NSInteger DSHProbeStatus(void) {
         @"DSH_ROOT": kDataRoot,
         @"DSH_HOME": [kDataRoot stringByAppendingPathComponent:@"data"],
         @"DSH_CONFIG_DIR": [kDataRoot stringByAppendingPathComponent:@"config"],
+        // 终端 / 登录 shell 用的解释器（见下面 detectedShell 的注释）
+        @"SHELL": [self detectedShell],
+        @"DSH_SHELL": [self detectedShell],
+        // 系统语言（zh / en / ...）。Gecko 在 iOS 上把 navigator.languages
+        // 报成 en-US，前端自己探测必然算出英文 —— 所以由 App 用 NSLocale
+        // 读真值，内核在返回 index.html 时注入 __DSH_FORCED_LANG__。
+        @"DSH_SYSTEM_LANG": [self systemLanguage],
+        // 默认工作区。iOS 没有 osascript，dsh 自己算不出 Documents 目录，
+        // 不显式给就会在启动时弹「无法创建默认工作区」。
+        @"DSH_DEFAULT_WORKSPACE": [kDataRoot stringByAppendingPathComponent:@"workspaces/default"],
         // 注意：DSH_WORKSPACES_DIR / DSH_LOG_DIR / DSH_CACHE_DIR 目前
         // dsh 那边没有代码读取（全盘搜过），真正生效的是 DSH_HOME。
         // 留着是为了将来上游支持，以及给看代码的人一个明确意图。
@@ -362,6 +372,81 @@ static NSInteger DSHProbeStatus(void) {
         @"TMPDIR": [cache stringByAppendingPathComponent:@"tmp"],
         @"LANG": @"en_US.UTF-8",
     };
+}
+
+/// 探测越狱环境下真实可用的 shell。
+///
+/// iOS 上 /bin/sh、/bin/bash、/bin/zsh 全都不存在（越狱环境的 shell 在
+/// /var/jb 下）。dsh 有四处默认值写死了这些路径，其中真正生效的是
+/// subprocess-local 的 terminalEnvironment() —— 它读 userInfo().shell，
+/// 在 iOS 上就是 /bin/sh，于是终端直接报
+///     subprocess-local: command "/bin/sh" is not an executable file
+///
+/// 这里由 App 探测一次（它有真文件系统权限），把结果经 DSH_SHELL /
+/// SHELL 传给内核。补丁侧只做字符串取值，不在 ESM 里用 require 探测
+/// （那会导致模块加载失败，比路径错更难查）。
+///
+/// 顺序有讲究：优先 bash（dsh 终端按 bash 方言起），再 zsh，再 sh/dash。
+/// 全部失败时返回 /var/jb/bin/sh，让上层报一条能看懂的路径。
+- (NSString *)detectedShell {
+    static NSString *cached = nil;
+    if (cached != nil) return cached;
+
+    NSArray<NSString *> *candidates = @[
+        @"/var/jb/usr/bin/bash", @"/var/jb/bin/bash",
+        @"/var/jb/usr/bin/zsh",  @"/var/jb/bin/zsh",
+        @"/var/jb/usr/bin/sh",   @"/var/jb/bin/sh",
+        @"/var/jb/usr/bin/dash", @"/var/jb/bin/dash",
+        @"/bin/bash", @"/bin/zsh",
+        @"/usr/bin/bash", @"/usr/bin/zsh",
+    ];
+    for (NSString *c in candidates) {
+        if ([[NSFileManager defaultManager] isExecutableFileAtPath:c]) {
+            DSHLog(@"探测到 shell: %@", c);
+            cached = c;
+            return cached;
+        }
+    }
+    DSHLog(@"⚠ 没有探测到可用的 shell，退回 /var/jb/bin/sh");
+    cached = @"/var/jb/bin/sh";
+    return cached;
+}
+
+/// 读系统首选语言，只取主语言子标签（zh-Hans-CN → zh）。
+///
+/// 为什么要 App 来读：Gecko 在 iOS 上把 navigator.languages 一律报成
+/// en-US（即使 Info.plist 声明了 CFBundleLocalizations），前端自己
+/// 探测永远得到英文。NSLocale 拿到的是真实系统设置。
+///
+/// 只返回 dsh 已注册的语言 id（内置 zh / en，另有 ja/es/fr/de/ru/pt
+/// 由插件注册）；认不出就退中文 —— 本产品的默认语言。
+- (NSString *)systemLanguage {
+    static NSString *cached = nil;
+    if (cached != nil) return cached;
+
+    NSString *raw = nil;
+    @try {
+        // 优先用 App 自身的本地化解析结果，回退到系统首选语言列表
+        raw = [[NSBundle mainBundle] preferredLocalizations].firstObject;
+        if (raw.length == 0) {
+            raw = [NSLocale preferredLanguages].firstObject;
+        }
+    } @catch (NSException *e) {
+        DSHLog(@"⚠ 读系统语言异常: %@", e.reason);
+    }
+
+    NSString *primary = @"";
+    if (raw.length > 0) {
+        primary = [[[raw componentsSeparatedByString:@"-"] firstObject] lowercaseString];
+    }
+    NSSet *supported = [NSSet setWithArray:@[
+        @"zh", @"en", @"ja", @"es", @"fr", @"de", @"ru", @"pt"
+    ]];
+    if (![supported containsObject:primary]) primary = @"zh";
+
+    DSHLog(@"系统语言: %@ → %@", raw ?: @"(读不到)", primary);
+    cached = primary;
+    return cached;
 }
 
 #pragma mark 等端口 → 交给内嵌 Gecko

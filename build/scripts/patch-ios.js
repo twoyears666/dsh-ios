@@ -17,23 +17,21 @@ if (!NM || !fs.existsSync(NM)) {
   process.exit(2);
 }
 
-// 越狱环境 shell 的探测表达式。多处补丁共用同一套候选，
-// 保证 dsh-terminal-bash / api-terminal-controller / subprocess 三个
-// 地方的默认值完全一致。
-const SHELL_IIFE = `(() => {
-\tconst fs = require("node:fs");
-\tconst candidates = [
-\t\t"/var/jb/usr/bin/bash", "/var/jb/bin/bash",
-\t\t"/var/jb/usr/bin/zsh",  "/var/jb/bin/zsh",
-\t\t"/var/jb/usr/bin/sh",   "/var/jb/bin/sh",
-\t\t"/var/jb/usr/bin/dash", "/var/jb/bin/dash",
-\t\t"/bin/bash", "/bin/zsh", "/usr/bin/bash", "/usr/bin/zsh",
-\t];
-\tfor (const c of candidates) {
-\t\ttry { fs.accessSync(c, fs.constants.X_OK); return c; } catch {}
-\t}
-\treturn "/var/jb/bin/sh";
-})()`;
+// 越狱环境 shell 的取值表达式。多处补丁共用同一份，保证
+// dsh-terminal-bash / api-terminal-controller / subprocess / main.js
+// 四个地方的默认值完全一致。
+//
+// ⚠ 这里**不能**用 require("node:fs") 去探测。
+// 被补丁的这四个文件全是 ESM（顶部 import / "type":"module"），
+// ESM 里没有 require —— 一旦在模块顶层求值就会抛
+// "require is not defined"，整个模块加载失败：
+//   · subprocess-local 挂了 → 终端 / bash 工具全废
+//   · 比原来的 /bin/sh 不存在更糟，而且只在真机上暴露。
+//
+// 所以改成「由 App 探测一次，通过环境变量传进来」：
+// DSHApp.m 的 kernelEnv 用 access(X_OK) 挨个试候选，把第一个可执行的
+// 写进 SHELL 和 DSH_SHELL。这里只做纯字符串取值，无任何原生依赖。
+const SHELL_IIFE = `(process.env.DSH_SHELL || process.env.SHELL || "/var/jb/bin/sh")`;
 
 const PATCHES = [];
 
@@ -73,25 +71,12 @@ PATCHES.push({
 // 只试前两个的话，没装 bash 的设备会一路退到 /bin/sh —— 那个文件
 // 在 iOS 上根本不存在，终端直接报 "not an executable file"。
 //
-// 所以把所有可能的位置都试一遍，第一个可执行的胜出。
-const DEFAULT_BASH_SHELL = (() => {
-\tconst fs = require("node:fs");
-\tconst candidates = [
-\t\t"/var/jb/usr/bin/bash", "/var/jb/bin/bash",
-\t\t"/var/jb/usr/bin/zsh",  "/var/jb/bin/zsh",
-\t\t"/var/jb/usr/bin/sh",   "/var/jb/bin/sh",
-\t\t"/var/jb/usr/bin/dash", "/var/jb/bin/dash",
-\t\t"/bin/bash", "/bin/zsh", "/bin/sh",
-\t\t"/usr/bin/bash", "/usr/bin/zsh",
-\t];
-\tfor (const c of candidates) {
-\t\ttry { fs.accessSync(c, fs.constants.X_OK); return c; } catch {}
-\t}
-\t// 一个都没有：返回最可能被安装的那个，让上层报出清晰路径
-\treturn "/var/jb/bin/sh";
-})();`,
+// 候选探测放在 App 里做（它有真 fs 权限），结果经 SHELL 传进来。
+// 这里刻意不写 require()：本文件是 ESM，require 未定义会整个模块
+// 加载失败，比路径错更难查。
+const DEFAULT_BASH_SHELL = ${SHELL_IIFE};`,
   marker: 'dsh-iOS: iOS 没有 /bin/bash',
-  check: 'cjs',
+  check: 'esm',
 });
 
 // ---------------------------------------------------------------- 2.4b 终端控制器的 shell
@@ -109,23 +94,11 @@ PATCHES.push({
   name: '终端控制器 shell 改为 iOS 实际位置',
   file: '@deepseek-ai/dsh-api-terminal-controller/lib/index.js',
   old: `shell = profile(environment.defaultShell ?? (environment.platform === "windows" ? "cmd.exe" : "/bin/sh"));`,
-  new: `// dsh-iOS: iOS 上没有 /bin/sh，按候选探测越狱环境的 shell。
-shell = profile(environment.defaultShell ?? (environment.platform === "windows" ? "cmd.exe" : (() => {
-\tconst fs = require("node:fs");
-\tconst candidates = [
-\t\t"/var/jb/usr/bin/bash", "/var/jb/bin/bash",
-\t\t"/var/jb/usr/bin/zsh",  "/var/jb/bin/zsh",
-\t\t"/var/jb/usr/bin/sh",   "/var/jb/bin/sh",
-\t\t"/var/jb/usr/bin/dash", "/var/jb/bin/dash",
-\t\t"/bin/bash", "/bin/zsh", "/usr/bin/bash", "/usr/bin/zsh",
-\t];
-\tfor (const c of candidates) {
-\t\ttry { fs.accessSync(c, fs.constants.X_OK); return c; } catch {}
-\t}
-\treturn "/var/jb/bin/sh";
-})()));`,
-  marker: 'dsh-iOS: iOS 上没有 /bin/sh，按候选探测',
-  check: 'cjs',
+  new: `// dsh-iOS: iOS 上没有 /bin/sh。SHELL 由 App 探测后注入（本文件是 ESM，
+// 不能用 require 去 access，否则模块直接加载失败）。
+shell = profile(environment.defaultShell ?? (environment.platform === "windows" ? "cmd.exe" : ${SHELL_IIFE}));`,
+  marker: 'dsh-iOS: iOS 上没有 /bin/sh。SHELL 由 App 探测后注入',
+  check: 'esm',
 });
 
 // ---------------------------------------------------------------- 2.4c 其余 /bin/sh 兜底
@@ -138,10 +111,10 @@ PATCHES.push({
   name: 'shells.js 的 shell 默认值',
   file: '@deepseek-ai/dsh-api-terminal-controller/lib/types/shells.js',
   old: `shell = profile(environment.defaultShell ?? (environment.platform === 'windows' ? 'cmd.exe' : '/bin/sh'));`,
-  new: `// dsh-iOS: iOS 上没有 /bin/sh，按候选探测越狱环境的 shell。
+  new: `// dsh-iOS: iOS 上没有 /bin/sh；SHELL 由 App 探测后注入。
     shell = profile(environment.defaultShell ?? (environment.platform === 'windows' ? 'cmd.exe' : ` + SHELL_IIFE + `));`,
-  marker: 'dsh-iOS: iOS 上没有 /bin/sh，按候选探测',
-  check: 'cjs',
+  marker: 'dsh-iOS: iOS 上没有 /bin/sh；SHELL 由 App 探测后注入',
+  check: 'esm',
 });
 
 PATCHES.push({
@@ -149,10 +122,11 @@ PATCHES.push({
   file: '@deepseek-ai/dsh-subprocess-local/lib/runner.js',
   old: `function execLinuxFile(file, argv, request, internals) {`,
   new: `// dsh-iOS: ENOEXEC 兜底原来固定用 /bin/sh，iOS 上不存在。
-const IOS_SH = ` + SHELL_IIFE + `;
+// SHELL 由 App 探测后注入；本文件是 ESM，不能用 require。
+const IOS_SH = ${SHELL_IIFE};
 function execLinuxFile(file, argv, request, internals) {`,
   marker: 'dsh-iOS: ENOEXEC 兜底原来固定用 /bin/sh',
-  check: 'cjs',
+  check: 'esm',
 });
 
 PATCHES.push({
@@ -163,10 +137,141 @@ PATCHES.push({
   new: `\t\treturn internals.execve(IOS_SH, [
 \t\t\tIOS_SH,`,
   marker: 'internals.execve(IOS_SH',
-  check: 'cjs',
+  check: 'esm',
 });
 
-// ---------------------------------------------------------------- 2.4d 目录浏览器起点
+// ---------------------------------------------------------------- 2.4e 终端环境真正的源头
+//
+// ⚠ 这是 /bin/sh 的**真正源头**，前面几个补丁都只是兜底。
+//
+// dsh-subprocess-local 的 terminalEnvironment()：
+//     const defaultShell = platform === "windows"
+//         ? process.env.ComSpec || void 0
+//         : process.env.SHELL || userInfo().shell || void 0;
+//
+// iOS 上 process.env.SHELL 没设，于是落到 userInfo().shell ——
+// 那是 /etc/passwd 里的登录 shell，在 iOS 上就是 **/bin/sh**。
+//
+// 所以 defaultShell 是一个**非 undefined 的字符串** "/bin/sh"，
+// 上层 resolveShell 里的 `environment.defaultShell ?? (...)` 永远
+// 走不到兜底分支，我们改的那些 "/bin/sh" 字面量全都白改了。
+//
+// 结果就是真机日志里那条：
+//     subprocess-local: command "/bin/sh" is not an executable file
+//
+// 修法：在这个函数里就把它拦下来 —— 只有文件真的可执行才算数，
+// 否则依次退到 DSH_SHELL / SHELL 环境变量。
+PATCHES.push({
+  name: 'terminalEnvironment 过滤掉不存在的登录 shell',
+  file: '@deepseek-ai/dsh-subprocess-local/lib/index.js',
+  old: `\t\tconst defaultShell = platform === "windows" ? process.env.ComSpec || void 0 : process.env.SHELL || userInfo().shell || void 0;`,
+  new: `\t\t// dsh-iOS: userInfo().shell 在 iOS 上是 /bin/sh（不存在），
+\t\t// 而它非 undefined，会让上层的 ?? 兜底永远失效。
+\t\t// 这里只接受真实存在且可执行的文件，否则退到 DSH_SHELL / SHELL。
+\t\t// 复用本文件已 import 的 statSync / access / constants（ESM 无 require）。
+\t\tconst __usable = async (p) => {
+\t\t\tif (typeof p !== "string" || p === "") return void 0;
+\t\t\ttry {
+\t\t\t\tif (!statSync(p).isFile()) return void 0;
+\t\t\t\tawait access(p, constants.X_OK);
+\t\t\t\treturn p;
+\t\t\t} catch {
+\t\t\t\treturn void 0;
+\t\t\t}
+\t\t};
+\t\tconst defaultShell = platform === "windows" ? process.env.ComSpec || void 0 : await __usable(process.env.DSH_SHELL) ?? await __usable(process.env.SHELL) ?? await __usable(userInfo().shell) ?? void 0;`,
+  marker: 'dsh-iOS: userInfo().shell 在 iOS 上是 /bin/sh',
+  check: 'esm',
+});
+
+// ---------------------------------------------------------------- 2.4g 默认工作区
+//
+// 真机现象：启动时弹「无法创建默认工作区，请通过"选择工作区"选择文件夹」，
+// 必须手动加一次工作区才能用。
+//
+// 根因（顺着 4 层调用链查到）：
+//   client  initializeDefault()
+//     → host  workspaceRegistry.initializeDefault(resolveDirectory)
+//       → defaultWorkspaceDirectory(config.documentsDirectory, ...)
+//
+// documentsDirectory 在 iOS 上**从来没配过**，是 undefined，
+// 于是走进按平台 shell-out 的分支：
+//     case "darwin":
+//         run("osascript", ["-e", "POSIX path of (path to documents ...)"])
+// iOS 上没有 osascript（那是 macOS 的 AppleScript）→ 命令跑不起来
+// → 抛错 → 上层包成 WorkspaceCreateError → 前端 toast。
+//
+// 修法：给一个明确的默认目录。越狱环境下 Media 是用户可见、
+// 且不会被 App 沙盒回收的位置，正好和 App 里建的
+// workspaces/default 对上。
+PATCHES.push({
+  name: '默认工作区目录（iOS 没有 osascript）',
+  file: '@deepseek-ai/dsh-api-workspace-controller/lib/index.js',
+  old: `\t\t\tconst workspace = await this.ctx.workspaceRegistry.initializeDefault(async () => {
+\t\t\t\tconst timeout = AbortSignal.timeout(this.config.documentsLookupTimeoutMs);
+\t\t\t\treturn await defaultWorkspaceDirectory(this.config.documentsDirectory, AbortSignal.any([signal, timeout]));
+\t\t\t});`,
+  new: `\t\t\tconst workspace = await this.ctx.workspaceRegistry.initializeDefault(async () => {
+\t\t\t\t// dsh-iOS: iOS 没有 osascript，documentsDirectory 也没人配，
+\t\t\t\t// 原来的 darwin 分支必然抛错 → 启动就弹「无法创建默认工作区」。
+\t\t\t\t// App 通过 DSH_DEFAULT_WORKSPACE 给一个确定的路径。
+\t\t\t\tconst override = process.env.DSH_DEFAULT_WORKSPACE;
+\t\t\t\tif (override !== void 0 && override !== "") return override;
+\t\t\t\tconst timeout = AbortSignal.timeout(this.config.documentsLookupTimeoutMs);
+\t\t\t\treturn await defaultWorkspaceDirectory(this.config.documentsDirectory, AbortSignal.any([signal, timeout]));
+\t\t\t});`,
+  marker: 'dsh-iOS: iOS 没有 osascript，documentsDirectory 也没人配',
+  check: 'esm',
+});
+
+// ---------------------------------------------------------------- 2.4h 语言跟随系统
+//
+// 真机现象：系统是中文，界面却是英文。
+//
+// 根因有两层（都验证过）：
+//
+// ① Gecko 在 iOS 上把 navigator.languages 报成 en-US，与系统设置无关。
+//    即使 Info.plist 声明了 CFBundleLocalizations 也一样。所以前端
+//    自己的语言探测必然算出 en。
+//
+// ② 我们在前端 shim 里传的 preference:"zh" 会被 adopt() 清掉：
+//       adopt(host){const section=host.getSnapshot().value;
+//                   if(section===void 0)return;
+//                   this.preference=section.preference; ...}
+//    设置里没存过语言 → section.preference 是 undefined →
+//    this.preference 被覆盖成 undefined → resolveActive() 退回
+//    provisional（由 navigator.languages 算出的 "en"）→ 英文。
+//
+// 之前只在安装时（postinst）往 index.html 里塞一次 __DSH_FORCED_LANG__，
+// 而且那个「是否已注入」的判断用 grep 变量名，永远命中 → 根本没写过。
+//
+// 现在改成**请求时**注入：App 用 NSLocale 读出系统语言，经环境变量
+// DSH_SYSTEM_LANG 交给内核，内核每次返回 index.html 时把它塞进去。
+// 好处：
+//   · 用户改系统语言后重启 App 就生效，不用重装
+//   · 不依赖 PlistBuddy/plutil（越狱环境不一定有）
+//   · index.html 保持原样，升级不会残留旧注入
+PATCHES.push({
+  name: 'index.html 按系统语言注入 __DSH_FORCED_LANG__',
+  file: '@deepseek-ai/dsh-host-frontend-static/lib/index.js',
+  old: `\t\t\tbody = renderIndex(await readFile(distIndex, "utf8"));`,
+  new: `\t\t\tbody = renderIndex(await readFile(distIndex, "utf8"));
+\t\t\t// dsh-iOS: Gecko 在 iOS 上把 navigator.languages 报成 en-US，
+\t\t\t// 前端自己探测必然算出英文。这里把 App 用 NSLocale 读到的
+\t\t\t// 系统语言塞进页面，前端 shim 会优先用它。
+\t\t\t// 放在请求时做（而不是安装时改文件）：用户改系统语言后
+\t\t\t// 重启 App 就生效，也不用依赖 PlistBuddy。
+\t\t\t{
+\t\t\t\tconst lang = process.env.DSH_SYSTEM_LANG;
+\t\t\t\tif (typeof lang === "string" && /^[a-z]{2}$/.test(lang)) {
+\t\t\t\t\tbody = body.replace("<head>", \`<head><script>window.__DSH_FORCED_LANG__="\${lang}"</script>\`);
+\t\t\t\t}
+\t\t\t}`,
+  marker: 'dsh-iOS: Gecko 在 iOS 上把 navigator.languages 报成 en-US',
+  check: 'esm',
+});
+
+// ---------------------------------------------------------------- 2.4i 目录浏览器起点
 //
 // dsh-host-directory-picker-browse 的 list() 里：
 //     const home = homedir();

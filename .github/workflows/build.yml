@@ -62,7 +62,7 @@ jobs:
           if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
             PKGVER="${GITHUB_REF_NAME#v}"     # 打 tag 时 tag 就是权威
           else
-            PKGVER="1.0.0-rc4"
+            PKGVER="1.0.0-rc5"
           fi
           echo "kernel=$KERNEL" >> "$GITHUB_OUTPUT"
           echo "pkgver=$PKGVER"  >> "$GITHUB_OUTPUT"
@@ -318,6 +318,62 @@ jobs:
           node build/scripts/patch-web-frontend.js \
               "$JB/usr/lib/dsh/node_modules/@deepseek-ai/dsh-web-frontend/dist"
           find "$JB" -name '*.node' -delete
+
+      - name: 断言三个真机回归点已修
+        run: |
+          # 这三条都是真机上翻过车的，加断言防止静默回归。
+          NM=build/root/var/jb/usr/lib/dsh/node_modules
+          fail=0
+
+          # ① 语言：强制语言必须排在 languages 第一位。
+          #
+          # 只传 preference 不够 —— LocaleRuntime 构造后 adopt(host) 会用
+          # 设置里的 preference 覆盖它；没存过语言时是 undefined，
+          # 于是退回 provisional（由 navigator.languages 算），
+          # 而 Gecko 在 iOS 上报 en-US → 界面英文。
+          IDX="$NM/@deepseek-ai/dsh-web-frontend/dist/index.html"
+          if grep -q 'out=\[pref\].concat(rest)' "$IDX"; then
+            echo "✅ 语言：pref 已置入 languages 首位"
+          else
+            echo "❌ 语言：index.html 里没有 out=[pref].concat(rest)"; fail=1
+          fi
+
+          # ② /bin/sh：出厂依赖树里不应再有裸 /bin/sh 字面量。
+          #    真正生效的那处在 subprocess-local 的 terminalEnvironment
+          #    （读 userInfo().shell，iOS 上就是 /bin/sh）。
+          if grep -rq 'const defaultShell = platform === "windows" ? process.env.ComSpec || void 0 : await __usable' \
+                 "$NM/@deepseek-ai/dsh-subprocess-local/lib/index.js"; then
+            echo "✅ shell：terminalEnvironment 已过滤不存在的登录 shell"
+          else
+            echo "❌ shell：terminalEnvironment 补丁未生效"; fail=1
+          fi
+          LEFT=$(grep -rn '"/bin/sh"' "$NM" --include='*.js' 2>/dev/null | wc -l | tr -d ' ')
+          if [ "$LEFT" = "0" ]; then
+            echo "✅ shell：依赖树里没有 \"/bin/sh\" 字面量"
+          else
+            echo "❌ shell：还有 $LEFT 处 \"/bin/sh\" 字面量"
+            grep -rn '"/bin/sh"' "$NM" --include='*.js' 2>/dev/null | head -5
+            fail=1
+          fi
+
+          # ③ 工作区：iOS 没有 osascript，必须走 DSH_DEFAULT_WORKSPACE 覆盖。
+          if grep -q 'DSH_DEFAULT_WORKSPACE' \
+                 "$NM/@deepseek-ai/dsh-api-workspace-controller/lib/index.js"; then
+            echo "✅ 工作区：默认目录已由 App 环境变量提供"
+          else
+            echo "❌ 工作区：缺少 DSH_DEFAULT_WORKSPACE 覆盖"; fail=1
+          fi
+
+          # ④ 系统语言注入：内核要在返回 index.html 时塞 __DSH_FORCED_LANG__。
+          if grep -q 'DSH_SYSTEM_LANG' \
+                 "$NM/@deepseek-ai/dsh-host-frontend-static/lib/index.js"; then
+            echo "✅ 语言：index.html 按系统语言注入"
+          else
+            echo "❌ 语言：host-frontend-static 未注入 __DSH_FORCED_LANG__"; fail=1
+          fi
+
+          [ "$fail" = "0" ] || { echo "❌ 回归断言失败"; exit 1; }
+          echo "✅ 三个真机回归点断言全部通过"
 
       - name: 生成 DEBIAN 控制文件
         run: |
