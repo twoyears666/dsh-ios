@@ -257,7 +257,15 @@ def build(root: str, out: str, compression: str = "xz") -> None:
                     tf.addfile(ti)
                 elif stat.S_ISREG(st.st_mode):
                     ti.type = tarfile.REGTYPE
-                    ti.mode = st.st_mode & 0o7777
+                    mode = st.st_mode & 0o7777
+                    # ⚠ GitHub Actions 的 upload/download-artifact
+                    # **不保留权限位** —— 编译好的 pty_helper 传过来
+                    # 是 0644，装到设备上 execvp 直接 EACCES，
+                    # shim 静默退回管道模式（zsh 输入不了）。
+                    # 按文件名兜底补回可执行位。
+                    if os.path.basename(full) in EXECUTABLE_BASENAMES:
+                        mode |= 0o755
+                    ti.mode = mode
                     ti.size = st.st_size
                     with open(full, "rb") as fh:
                         tf.addfile(ti, fh)
