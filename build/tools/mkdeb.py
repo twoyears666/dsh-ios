@@ -26,6 +26,15 @@ import time
 AR_MAGIC = b"!<arch>\n"
 
 
+# 这些文件必须是可执行的。artifact 传输会丢权限位，
+# 打包时按名字强制补回（见下面的 REGTYPE 分支）。
+EXECUTABLE_BASENAMES = {
+    "pty_helper",   # node-pty 的真 PTY 启动器（C 编译产物）
+    "node",         # 内核运行时
+    "dsh", "dsh-ctl", "dsh-doctor", "dsh-url",
+}
+
+
 def _ar_member(name: str, data: bytes, mtime: int, mode: int = 0o100644) -> bytes:
     """构造一个 ar 成员。名字需 <=16 字节且以 / 结尾。"""
     if len(name) > 16:
@@ -94,7 +103,15 @@ def _tar_bytes(root: str, include: str | None = None, mtime: int = 0) -> bytes:
                     tf.addfile(ti)
                 elif stat.S_ISREG(st.st_mode):
                     ti.type = tarfile.REGTYPE
-                    ti.mode = st.st_mode & 0o7777
+                    mode = st.st_mode & 0o7777
+                    # ⚠ GitHub Actions 的 upload/download-artifact
+                    # **不保留权限位** —— 编译好的 pty_helper 到这边
+                    # 会变成 0644，装到设备上 execvp 直接 EACCES，
+                    # 终端又退回管道模式（zsh 输入不了）。
+                    # 所以按扩展名/已知文件名兜底补回可执行位。
+                    if os.path.basename(full) in EXECUTABLE_BASENAMES:
+                        mode |= 0o755
+                    ti.mode = mode
                     ti.size = st.st_size
                     with open(full, "rb") as fh:
                         tf.addfile(ti, fh)

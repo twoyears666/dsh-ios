@@ -62,7 +62,7 @@ jobs:
           if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
             PKGVER="${GITHUB_REF_NAME#v}"     # 打 tag 时 tag 就是权威
           else
-            PKGVER="1.0.0-rc13"
+            PKGVER="1.0.0-rc14"
           fi
           echo "kernel=$KERNEL" >> "$GITHUB_OUTPUT"
           echo "pkgver=$PKGVER"  >> "$GITHUB_OUTPUT"
@@ -443,6 +443,11 @@ jobs:
 
           # PTY helper：没有它就只能退回管道模拟，
           # 表现是 bash 报 "no job control"、zsh 完全收不到按键。
+          # helper 必须是**可执行**的：artifact 传输会丢权限位，
+          # 到设备上 execvp 就 EACCES，终端静默退回管道（zsh 输入不了）。
+          if [ -f "$NM/node-pty/pty_helper.c" ]; then
+            echo "❌ 终端：pty_helper.c 源码不该进包"; fail=1
+          fi
           if [ -x "$NM/node-pty/pty_helper" ]; then
             if file "$NM/node-pty/pty_helper" | grep -Eq 'Mach-O 64-bit (executable arm64|arm64 executable)'; then
               echo "✅ 终端：pty_helper 是 arm64 可执行"

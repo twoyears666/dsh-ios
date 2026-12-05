@@ -210,7 +210,12 @@ for (const [pkg, dir] of Object.entries(SHIM_PACKAGES)) {
   const dest = path.join(NM, pkg);
   fs.rmSync(dest, { recursive: true, force: true });
   fs.mkdirSync(path.dirname(dest), { recursive: true });
-  fs.cpSync(src, dest, { recursive: true });
+  // filter：不要 .c 源码（helper 由 CI 编译后单独装入，
+  // 源码进包只是白占体积、还会让人误以为要现场编译）
+  fs.cpSync(src, dest, {
+    recursive: true,
+    filter: (p) => !p.endsWith('.c'),
+  });
   console.log(`  + ${pkg}  ← shims/${dir}（整包替换）`);
   shimCount++;
 }
