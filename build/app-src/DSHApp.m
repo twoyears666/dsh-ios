@@ -113,6 +113,10 @@ static NSInteger DSHProbeStatus(void) {
 @property (nonatomic, assign) int spawnRC;
 @property (nonatomic, assign) pid_t spawnPID;
 @property (nonatomic, copy)   NSString *nodePathUsed;
+/// 从后台回到前台时的恢复：重新探测内核、必要时重建 Gecko 视图。
+/// 没有它的话，App 回前台时 poll 会因为 presented==YES 直接返回，
+/// 界面停在一个不再刷新的旧视图上（看起来像「内核没起来」）。
+- (void)handleBecameActive;
 @end
 
 @implementation DSHRootVC
@@ -656,6 +660,47 @@ static NSInteger DSHProbeStatus(void) {
 /// GeckoShell.framework 提供 [GSHShell makeViewControllerWithURL:]，
 /// 内部创建 GeckoSession 并把 engineView 铺满全屏。
 /// framework 或 GeckoView 缺失时返回 NO，由后续路径兜底。
+/// 从后台回到前台时的恢复。
+///
+/// 问题：内核是 detached 的，App 退到后台它继续跑；但 Gecko 的渲染视图
+/// 会被系统停止渲染 / 回收。回到前台时 `presented` 仍是 YES，
+/// `poll` 第一行就 return 了 —— 界面停在一个不再刷新的旧视图上，
+/// 表现为「前端关掉了，但后台进程还在」。
+///
+/// 这里做两件事：
+///   1. 重新探测内核是否还活着（HTTP 200）
+///   2. 活着就重新加载页面（Gecko 重新走一遍加载，拿最新的会话状态）
+///      死了就走正常的启动流程
+- (void)handleBecameActive {
+    DSHLog(@"回到前台，检查内核与渲染视图");
+    NSInteger code = DSHProbeStatus();
+    DSHLog(@"前台探测 → HTTP %ld", (long)code);
+
+    if (code >= 200 && code < 400) {
+        // 内核还活着：重建 Gecko 视图控制器。
+        //
+        // 为什么是「重建」而不是「reload 当前会话」：
+        // GSHShell 只暴露 makeViewControllerWithURL:，没有 reload API。
+        // 重建是安全的 —— Gecko 运行时（XRE_main 的主循环）是**进程级**
+        // 单例，已经在跑；再建一个 GeckoSession 只是新开一个浏览上下文，
+        // 不会重跑 XRE_main，也不会重启 appex。
+        DSHLog(@"内核正常，重建 Gecko 视图");
+        self.presented = NO;
+        [self poll];
+        return;
+    }
+
+    // 内核不在了：清掉「已呈现」标记，重新走启动流程
+    DSHLog(@"内核已不在（HTTP %ld），重新启动", (long)code);
+    self.presented = NO;
+    self.tries = 0;
+    self.retriedKernel = NO;
+    self.starting = NO;
+    [self.spinner startAnimating];
+    self.status.text = @"正在重新启动内核…";
+    [self startKernel];
+}
+
 - (BOOL)presentEmbeddedGecko {
     if (![DSHGecko available]) {
         DSHLog(@"内嵌 Gecko 不可用，走后续渲染路径");
@@ -669,6 +714,23 @@ static NSInteger DSHProbeStatus(void) {
         return NO;
     }
     DSHLog(@"用内嵌 Gecko 渲染: %@（引擎 %@）", page, [DSHGecko geckoVersion] ?: @"?");
+
+    // 从后台回来会重建视图。此时已经有一个 modal 在呈现，
+    // 直接再 present 会失败（"Attempt to present ... which is already
+    // presenting"），于是新视图根本不出现 —— 表现为「界面还是旧的/白的」。
+    // 所以先把旧的 dismiss 掉。
+    UIViewController *existing = self.presentedViewController;
+    if (existing != nil) {
+        DSHLog(@"先关闭旧的 Gecko 视图再重建");
+        [existing dismissViewControllerAnimated:NO completion:^{
+            vc.modalPresentationStyle = UIModalPresentationFullScreen;
+            [self presentViewController:vc animated:NO completion:^{
+                [self.spinner stopAnimating];
+            }];
+        }];
+        return YES;
+    }
+
     vc.modalPresentationStyle = UIModalPresentationFullScreen;
     [self presentViewController:vc animated:NO completion:^{
         [self.spinner stopAnimating];
@@ -722,6 +784,23 @@ willConnectToSession:(UISceneSession *)session
 
 - (void)sceneDidBecomeActive:(UIScene *)scene {
     DSHLog(@"scene 进入活跃状态");
+    // 从后台回来：内核可能还活着（它是 detached 的），但 Gecko 的渲染
+    // 视图可能已经被系统回收 / 停止渲染。
+    //
+    // 原来的行为：poll 里 `if (self.presented) return;` 直接返回，
+    // 于是界面停在一个不再刷新的 Gecko 视图上，看起来像「内核没起来」。
+    // 用户描述的「前端关掉（后台进程还在），Gecko 认为内核未启动」
+    // 就是这个。
+    UIViewController *root = self.window.rootViewController;
+    if ([root isKindOfClass:[DSHRootVC class]]) {
+        [(DSHRootVC *)root handleBecameActive];
+    }
+}
+
+- (void)sceneDidEnterBackground:(UIScene *)scene {
+    DSHLog(@"scene 进入后台");
+    // 后台不主动杀内核 —— 它本来就是 detached 的，用户期望它继续跑
+    // （「就在后台保活」）。
 }
 
 @end

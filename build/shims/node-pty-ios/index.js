@@ -206,7 +206,13 @@ class PtyProcess extends EventEmitter {
 
     let errBuf = '';
     child.stderr.on('data', (d) => {
-      errBuf += d.toString('utf8');
+      const text = d.toString('utf8');
+      errBuf += text;
+      // helper 在 shell 运行期间的诊断（比如子进程被信号杀掉）也要
+      // 显示到终端 —— 否则用户只看到 "进程已退出 (139)"，无从下手。
+      if (this.pid !== undefined && !this._exited) {
+        this.emit('data', `\r\n[DSH pty] ${text.trim()}\r\n`);
+      }
     });
 
     child.on('error', (e) => this._fail(e));

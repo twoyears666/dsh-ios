@@ -166,6 +166,23 @@ int main(int argc, char **argv) {
     // 没有它，子进程和内核共用一个进程组，Ctrl-C 会打到内核自己。
     short flags = POSIX_SPAWN_SETSID;
 
+    // POSIX_SPAWN_CLOEXEC_DEFAULT —— 除了 file_actions 里显式指定的
+    // 0/1/2，**不继承任何 fd**。
+    //
+    // 不加这个的话，PTY 主端（/dev/ptmx）会漏给 shell。实测子进程里：
+    //     0u CHR /dev/ttys001
+    //     1u CHR /dev/ttys001
+    //     2u CHR /dev/ttys001
+    //     3u CHR /dev/ptmx      ← 漏出去的
+    // 后果有两个：
+    //   · shell 退出后主端仍被持有，helper 的 read 永远等不到 EIO，
+    //     「shell 已退出」检测失效
+    //   · 某些程序（bash 的作业控制初始化）会因为多出来的 fd 异常退出
+    //     —— 真机上 bash 报 139（SIGSEGV）很可能就是这个
+#ifdef POSIX_SPAWN_CLOEXEC_DEFAULT
+    flags |= POSIX_SPAWN_CLOEXEC_DEFAULT;
+#endif
+
     // 信号全部复位成默认：不能继承内核那边的忽略设置，
     // 否则 Ctrl-C（SIGINT）会被无声吞掉。
     sigset_t empty;
@@ -240,6 +257,12 @@ int main(int argc, char **argv) {
             }
             int code = WIFEXITED(status) ? WEXITSTATUS(status)
                      : WIFSIGNALED(status) ? 128 + WTERMSIG(status) : 0;
+            // 异常退出时把信号名打到 stderr —— shim 会显示到终端。
+            // bash 在 iOS 上偶发 139（SIGSEGV），没有这个只能看到数字。
+            if (WIFSIGNALED(status)) {
+                fprintf(stderr, "pty_helper: child killed by signal %d (%s)\n",
+                        WTERMSIG(status), strsignal(WTERMSIG(status)));
+            }
             return code;
         }
 
