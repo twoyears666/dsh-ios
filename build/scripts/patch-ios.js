@@ -364,6 +364,46 @@ PATCHES.push({
   check: 'esm',
 });
 
+// ---------------------------------------------------------------- 2.4h2 关掉 shellActivity（bash 段错误的规避）
+//
+// 真机现象：zsh 终端完全正常，bash 一开就 SIGSEGV(139)：
+//     [DSH pty] pty_helper: child killed by signal 11 (Segmentation fault: 11)
+//
+// 已排除的因素（都验证过）：
+//   · 控制终端 —— addopen 让子进程自己 open，tpgid===pid 已确认
+//   · fd 泄漏   —— CLOEXEC_DEFAULT 后只剩 0/1/2
+//   · PTY 本身  —— 同一个 helper 下 zsh 完全正常
+//
+// 剩下最可疑的是 dsh 给 bash 注入的那段启动脚本（shellActivity）：
+//   它生成一个 rcfile，用 --rcfile 传进去，里面有 PROMPT_COMMAND 和
+//   PS0 的劫持。这段只在 bash 上生效（zsh 走 .zshenv 的另一套），
+//   与「只有 bash 崩」完全吻合。
+//
+// 但设备上的 bash 版本/构建与 macOS 不同，我们无法在本机复现，
+// 也不能靠猜。所以：**先关掉它**。
+//
+// 代价很小：shellActivity 只用于「终端忙/闲状态」的精细上报。
+// 关掉后终端照样能用，只是活动状态恒为 unknown —— 相比 bash 完全
+// 打不开，这是明确的改善。
+//
+// 如果关掉后 bash 恢复正常，就确认是那段脚本的问题，下一轮再针对性
+// 重写（而不是继续在 helper 层瞎猜）。
+PATCHES.push({
+  name: '关掉 shellActivity（规避 bash 段错误）',
+  file: '@deepseek-ai/dsh-api-terminal-controller/lib/index.js',
+  old: `\t\t\t\tshellActivity: true,`,
+  new: `\t\t\t\t// dsh-iOS: 关掉。这段会给 bash 注入一个 --rcfile，
+\t\t\t\t// 里面劫持 PROMPT_COMMAND / PS0。真机上 bash 一开就
+\t\t\t\t// SIGSEGV(139)，而 zsh（走 .zshenv 另一套）完全正常 ——
+\t\t\t\t// 高度怀疑是这段脚本在 iOS 的 bash 上不兼容。
+\t\t\t\t//
+\t\t\t\t// 代价：终端忙/闲状态恒为 unknown。相比 bash 直接打不开，
+\t\t\t\t// 这个损失可以接受。确认根因后再针对性重写。
+\t\t\t\tshellActivity: false,`,
+  marker: 'dsh-iOS: 关掉。这段会给 bash 注入一个 --rcfile',
+  check: 'esm',
+});
+
 // ---------------------------------------------------------------- 2.4i 目录浏览器起点
 //
 // dsh-host-directory-picker-browse 的 list() 里：

@@ -62,7 +62,7 @@ jobs:
           if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
             PKGVER="${GITHUB_REF_NAME#v}"     # 打 tag 时 tag 就是权威
           else
-            PKGVER="1.0.0-rc20"
+            PKGVER="1.0.0-rc21"
           fi
           echo "kernel=$KERNEL" >> "$GITHUB_OUTPUT"
           echo "pkgver=$PKGVER"  >> "$GITHUB_OUTPUT"
@@ -475,7 +475,17 @@ jobs:
             echo "❌ 终端：还有 $PSCNT 处写死 /bin/ps"; fail=1
           fi
 
-          # ⑦ 系统语言注入：内核要在返回 index.html 时塞 __DSH_FORCED_LANG__。
+          # ⑦ shellActivity 必须关掉：它给 bash 注入 --rcfile 劫持
+          #    PROMPT_COMMAND/PS0，真机上 bash 一开就 SIGSEGV(139)，
+          #    而 zsh（走 .zshenv 另一套）完全正常。
+          if grep -q 'shellActivity: false' \
+                 "$NM/@deepseek-ai/dsh-api-terminal-controller/lib/index.js" 2>/dev/null; then
+            echo "✅ 终端：shellActivity 已关（规避 bash 段错误）"
+          else
+            echo "❌ 终端：shellActivity 仍为 true（bash 会段错误）"; fail=1
+          fi
+
+          # ⑧ 系统语言注入：内核要在返回 index.html 时塞 __DSH_FORCED_LANG__。
           if grep -q 'DSH_SYSTEM_LANG' \
                  "$NM/@deepseek-ai/dsh-host-frontend-static/lib/index.js"; then
             echo "✅ 语言：index.html 按系统语言注入"

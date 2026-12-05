@@ -220,6 +220,29 @@ int main(int argc, char **argv) {
 
     posix_spawnattr_setflags(&attr, flags);
 
+    // 诊断：把 spawn 前的关键状态打出来。
+    // 真机上没有 gdb，这是唯一能确认「参数/终端状态是否正确」的通道。
+    // 只在 DSH_PTY_DEBUG=1 时输出，避免刷屏。
+    if (getenv("DSH_PTY_DEBUG") != NULL) {
+        fprintf(stderr, "[helper] slave=%s cols=%d rows=%d\n",
+                slave_path, cols, rows);
+        struct termios chk;
+        if (tcgetattr(slave, &chk) == 0) {
+            fprintf(stderr, "[helper] termios: iflag=%x lflag=%x cflag=%x\n",
+                    (unsigned)chk.c_iflag, (unsigned)chk.c_lflag,
+                    (unsigned)chk.c_cflag);
+        } else {
+            fprintf(stderr, "[helper] tcgetattr failed: %s\n", strerror(errno));
+        }
+        fprintf(stderr, "[helper] exec:");
+        for (char **a = child_argv; *a != NULL; a++) {
+            fprintf(stderr, " %s", *a);
+        }
+        fprintf(stderr, "\n");
+        fprintf(stderr, "[helper] session leader=%d pgrp=%d\n",
+                (int)getpid(), (int)getpgrp());
+    }
+
     pid_t pid = 0;
     int rc = posix_spawn(&pid, child_argv[0], &actions, &attr,
                          child_argv, environ);
