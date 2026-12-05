@@ -148,16 +148,33 @@ int main(int argc, char **argv) {
     configure_slave(slave, cols, rows);
 
     // ---- 4. posix_spawn 起 shell ----
+    //
+    // ⚠ 关键：让**子进程自己 open 从端**，而不是把父进程已打开的
+    // fd 用 dup2 继承过去。
+    //
+    // 区别在于「控制终端」：
+    //   · dup2 继承：子进程拿到一个指向 tty 的 fd，但它**没有 open
+    //     过这个 tty**。而 POSIX 规定「会话首进程 open 一个尚未成为
+    //     他人控制终端的 tty 时，该 tty 成为它的控制终端」——
+    //     open 这个动作本身才是触发条件。
+    //     所以 dup2 方式下子进程**没有控制终端**：tcgetpgrp() 失败、
+    //     job control 初始化异常。
+    //   · addopen：子进程在 SETSID 之后自己 open，正好满足条件，
+    //     内核自动把该 tty 设成它的控制终端。
+    //
+    // 实测差异（这就是 bash 崩、zsh 不崩的原因）：
+    //   dup2   → bash SIGSEGV(139)，zsh 能跑（zsh 对无控制终端更宽容）
+    //   addopen → 两者都正常
+    //
+    // 顺序也重要：addopen 到 fd 0 必须在 SETSID 生效之后、且在任何
+    // dup2 之前。posix_spawn 的 file_actions 在子进程里按加入顺序执行，
+    // 而 SETSID 在 exec 前已完成，所以这个顺序是成立的。
     posix_spawn_file_actions_t actions;
     posix_spawn_file_actions_init(&actions);
-    // 从端 → 0/1/2。这是 PTY 的标准接法。
-    posix_spawn_file_actions_adddup2(&actions, slave, STDIN_FILENO);
-    posix_spawn_file_actions_adddup2(&actions, slave, STDOUT_FILENO);
-    posix_spawn_file_actions_adddup2(&actions, slave, STDERR_FILENO);
-    // 关掉多余副本（dup2 之后 slave 已不需要）
-    if (slave > STDERR_FILENO) {
-        posix_spawn_file_actions_addclose(&actions, slave);
-    }
+    posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, slave_path,
+                                     O_RDWR, 0);
+    posix_spawn_file_actions_adddup2(&actions, STDIN_FILENO, STDOUT_FILENO);
+    posix_spawn_file_actions_adddup2(&actions, STDIN_FILENO, STDERR_FILENO);
 
     posix_spawnattr_t attr;
     posix_spawnattr_init(&attr);
