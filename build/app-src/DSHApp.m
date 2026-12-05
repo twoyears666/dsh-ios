@@ -81,18 +81,69 @@ void DSHAppendLog(NSString *fmt, ...) {
 
 #pragma mark - 探活（只认 2xx/3xx，401 不算就绪）
 
+/// 探测内核是否就绪。
+///
+/// ⚠ 用裸 socket 而不是 NSURLConnection。
+///
+/// 真机日志（rc17）里出现过：内核明明已经打印了
+///     dsh web: http://127.0.0.1:3080/?token=...
+/// 但 App 这边 40 次探测**全是 -1**，直到最后才变成 404。
+/// NSURLConnection 的同步请求在这里不可靠：
+///   · sendSynchronousRequest 在 iOS 9 起已弃用
+///   · 它有自己的连接池 / 缓存 / 重试逻辑，连一个刚起来的本地服务
+///     容易卡在「连接建立中」而不返回
+///   · timeoutInterval 对同步请求不总是生效
+///
+/// 裸 socket 只做一件事：connect + 发一个极简 GET + 读第一行状态码。
+/// 没有缓存、没有连接池、没有 ATS（ATS 只管 URL Loading System）。
+/// 超时用 SO_SNDTIMEO/SO_RCVTIMEO 精确控制。
 static NSInteger DSHProbeStatus(void) {
-    NSString *urlStr = [NSString stringWithFormat:
-                        @"http://127.0.0.1:%@/?token=%@", kPort, kWebToken];
-    NSMutableURLRequest *req = [NSMutableURLRequest
-        requestWithURL:[NSURL URLWithString:urlStr]
-           cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
-       timeoutInterval:3];
-    req.HTTPMethod = @"GET";
-    // 用同步请求，简单可靠。NSURLSession 在 App 进程里能用（之前 200 已验证）。
-    NSHTTPURLResponse *resp = nil;
-    [NSURLConnection sendSynchronousRequest:req returningResponse:&resp error:NULL];
-    return resp ? (NSInteger)resp.statusCode : -1;
+    int sock = socket(AF_INET, SOCK_STREAM, 0);
+    if (sock < 0) return -1;
+
+    // 200ms 连接超时、1s 读超时 —— 本地回环足够
+    struct timeval tv;
+    tv.tv_sec = 0; tv.tv_usec = 200000;
+    setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    tv.tv_sec = 1; tv.tv_usec = 0;
+    setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons((uint16_t)kPort.intValue);
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+
+    NSInteger status = -1;
+    if (connect(sock, (struct sockaddr *)&addr, sizeof(addr)) == 0) {
+        // 用 HTTP/1.1 + Host 带端口。dsh 的 authorizeIndex 会看
+        // Host 头做回环判定（真机上 socket.remoteAddress 拿不到），
+        // Host 里不带端口时某些路由匹配会走到 404 分支。
+        NSString *req = [NSString stringWithFormat:
+            @"GET /?token=%@ HTTP/1.1\r\nHost: 127.0.0.1:%@\r\n"
+             "Connection: close\r\n\r\n", kWebToken, kPort];
+        const char *bytes = req.UTF8String;
+        size_t total = strlen(bytes), sent = 0;
+        while (sent < total) {
+            ssize_t n = send(sock, bytes + sent, total - sent, 0);
+            if (n <= 0) break;
+            sent += (size_t)n;
+        }
+        if (sent == total) {
+            char buf[256];
+            ssize_t n = recv(sock, buf, sizeof(buf) - 1, 0);
+            if (n > 0) {
+                buf[n] = '\0';
+                // 解析 "HTTP/1.1 200 OK" 里的状态码
+                int code = 0;
+                if (sscanf(buf, "HTTP/%*d.%*d %d", &code) == 1) {
+                    status = (NSInteger)code;
+                }
+            }
+        }
+    }
+    close(sock);
+    return status;
 }
 
 #pragma mark - Root VC：一个 status label + 起内核 + 交给 Gecko 渲染
@@ -113,6 +164,9 @@ static NSInteger DSHProbeStatus(void) {
 @property (nonatomic, assign) int spawnRC;
 @property (nonatomic, assign) pid_t spawnPID;
 @property (nonatomic, copy)   NSString *nodePathUsed;
+/// 是否已经活跃过一次。启动时 sceneDidBecomeActive 也会触发，
+/// 用它区分「首次启动」和「真的从后台回来」。
+@property (nonatomic, assign) BOOL hasBeenActive;
 /// 从后台回到前台时的恢复：重新探测内核、必要时重建 Gecko 视图。
 /// 没有它的话，App 回前台时 poll 会因为 presented==YES 直接返回，
 /// 界面停在一个不再刷新的旧视图上（看起来像「内核没起来」）。
@@ -170,30 +224,21 @@ static NSInteger DSHProbeStatus(void) {
     ]];
     [self.spinner startAnimating];
 
-    // 回前台：内核还在就重新探测；版本变了就重开
-    [[NSNotificationCenter defaultCenter]
-        addObserverForName:UIApplicationWillEnterForegroundNotification
-                    object:nil queue:[NSOperationQueue mainQueue]
-                usingBlock:^(NSNotification *n) {
-        __weak typeof(self) weakSelf = self;
-        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-            __strong typeof(weakSelf) self = weakSelf;
-            if (!self) return;
-            if (self.restartingKernel) {
-                DSHLog(@"回前台：内核正在重启，跳过本次探测");
-                return;
-            }
-            NSString *installed = [self installedVersion];
-            NSString *running = [DSHProc recordedKernelVersion];
-            if (installed.length > 0 && running.length > 0
-                && ![running isEqualToString:installed]) {
-                DSHLog(@"回前台发现版本不一致（跑 %@ / 装 %@），重开内核", running, installed);
-                dispatch_async(dispatch_get_main_queue(), ^{ [self startKernel]; });
-            } else {
-                dispatch_async(dispatch_get_main_queue(), ^{ [self poll]; });
-            }
-        });
-    }];
+    // 前后台恢复统一走 scene 生命周期（sceneDidBecomeActive →
+    // handleBecameActive）。
+    //
+    // 这里原本还有一份 UIApplicationWillEnterForegroundNotification
+    // 的监听，和 scene 那套**重复**了：两者在启动时都会触发，
+    // 于是启动瞬间就「回到前台」→ 探测到 200 → 重建视图，
+    // 同时 startKernel 又设了 restartingKernel，两边互相打架。
+    // 真机日志（rc17）里那一秒：
+    //     8:07:51 清理旧内核并启动 1.0.0-rc17
+    //     8:07:51 scene 进入活跃状态
+    //     8:07:51 回到前台，检查内核与渲染视图
+    //     8:07:51 前台探测 → HTTP 200
+    //     8:07:51 内核正常，重建 Gecko 视图
+    //     8:07:51 探测跳过：内核正在重启      ← 自己和自己冲突
+    // 删掉通知版，只留 scene 版。
 
     [self startKernel];
 }
@@ -672,6 +717,19 @@ static NSInteger DSHProbeStatus(void) {
 ///   2. 活着就重新加载页面（Gecko 重新走一遍加载，拿最新的会话状态）
 ///      死了就走正常的启动流程
 - (void)handleBecameActive {
+    // 首次启动时 sceneDidBecomeActive 也会触发，但那时内核正在启动，
+    // 不该走「回前台恢复」这条路 —— 否则会和 startKernel 抢着探测。
+    // 用 hasBeenActive 记住「已经活跃过一次」，第一次只记录不动作。
+    if (!self.hasBeenActive) {
+        self.hasBeenActive = YES;
+        DSHLog(@"首次活跃（启动中），跳过回前台恢复");
+        return;
+    }
+    // 内核正在启动 / 重启：等它自己跑完，别插一脚
+    if (self.restartingKernel || self.starting) {
+        DSHLog(@"内核正在启动/重启，跳过回前台恢复");
+        return;
+    }
     DSHLog(@"回到前台，检查内核与渲染视图");
     NSInteger code = DSHProbeStatus();
     DSHLog(@"前台探测 → HTTP %ld", (long)code);
