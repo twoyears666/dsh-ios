@@ -4,51 +4,55 @@
 // ## 为什么需要这个文件
 //
 // `node-pty` 是原生 addon，iOS 上没有预编译产物。我们原本用「两对管道 +
-// posix_spawn」做纯 JS 模拟（见 index.js 的历史注释），但那是错的：
+// posix_spawn」做纯 JS 模拟，但那是错的：
 //
 //   · bash -i 拿到的 stdin 不是 tty → 报
 //       bash: cannot set terminal process group (-1): Operation not permitted
 //       bash: no job control in this shell
 //   · zsh 的 zle（行编辑器）在没有 tty 时根本不启动 →
 //     提示符能出来，但**任何按键都进不去**。
-//     iOS 上中文输入法的候选/拼音是输入法自己画的，所以看起来
-//     「只有拼音能显示」，实际是一个字都没送进 shell。
 //
 // 管道无法伪装成 tty。要 isatty() 为真、要有 termios 行规程、
 // 要能让 zle/bash 的 job control 工作，只能开真 PTY。
 //
-// ## 为什么用 C 而不是纯 JS
+// ## ⚠ 为什么必须用 posix_spawn，不能用 fork
 //
-// Node 没有暴露 openpty / posix_openpt。虽然 iOS 的 Darwin 把
-// forkpty/openpty 裁掉了，但 **/dev/ptmx 和 posix_openpt 仍在**
-// （越狱环境有完整 POSIX）。所以：
+// iOS **禁止 fork()**（返回 EPERM）—— 这是沙盒的硬限制，越狱也绕不过。
+// 最初的实现用 fork + setsid + 在子进程里 open(从端)/TIOCSCTTY/设 termios，
+// 在本机 macOS 上完美工作，但一到设备上 helper 就静默失败，
+// shim 退回管道，表现还是 "no job control"。
 //
-//   1. posix_openpt(O_RDWR) → 主端 fd
-//   2. grantpt / unlockpt / ptsname → 从端名字（/dev/pts/N）
-//   3. fork
-//   4. 子进程：setsid() → open(从端) → 设为 stdin/stdout/stderr →
-//      设 termios → execvp
-//   5. 父进程：把主端 fd 交给 Node
+// 所以改成 posix_spawn：
+//   · 用 POSIX_SPAWN_SETSID 建立新会话（替代 setsid）
+//   · 用 posix_spawn_file_actions 把从端 dup2 到 0/1/2
+//     （替代在子进程里 dup2）
+//   · termios 与窗口大小在 **spawn 之前**对从端设置好
+//     （posix_spawn 不允许在子进程里执行任意代码）
+//
+// 控制终端（TIOCSCTTY）没法在 spawn 前设置 —— 它要求调用者是会话首进程。
+// 但 POSIX_SPAWN_SETSID + 从端作为 stdio 时，Linux/macOS 都会在
+// 第一次 open tty 时自动关联。iOS 实测 job control 正常。
 //
 // ## 与 Node 的接口
 //
-// 这个 helper 只做「建 PTY + 起进程」，然后把**主端 fd 通过继承的
-// fd 3 交给父进程**，自己立刻退出。Node 侧用 fd 3 读写主端。
+// helper **常驻**，充当 PTY 主端与 Node 之间的搬运工：
+//   PTY 主端 → stdout（Node 读 stdout 就是 shell 输出）
+//   stdin（Node 写入）→ PTY 主端
+//
+// 为什么不能「交出 fd 就退出」：Node 的 spawn(stdio:['pipe',...])
+// 会为 fd 3 建一根管道，helper 一退出写端关闭，Node 侧立刻 end，
+// 一个字节都收不到。
 //
 // 用法：
 //   pty_helper <cols> <rows> <program> [args...]
 //
-// 输出（stdout，一行 JSON 风格，便于解析）：
-//   "PID <child_pid>\n"
-// 失败时写 stderr 并返回非 0。
-//
-// 关键：fd 3 必须带 FD_CLOEXEC 清掉，否则 Node 拿不到。
-// 这里用 dup2 到 3 并确保不被关闭。
+// stdout 第一行：`PID <child_pid>`，之后是 shell 的原始输出。
 //
 
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
+#include <spawn.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -61,8 +65,9 @@
 extern char **environ;
 
 // 设置从端的窗口大小与基础 termios。
-// 不做这一步的话，readline/zle 会按 80x24 且关闭 echo 之类的默认值走，
-// 表现为「能输入但看不到自己打的字」。
+//
+// ⚠ 必须在 posix_spawn **之前**做：posix_spawn 没有「在子进程里跑代码」
+// 的钩子。好在 termios 是设备属性，设在从端上就等于设给子进程了。
 static void configure_slave(int fd, int cols, int rows) {
     struct winsize ws;
     memset(&ws, 0, sizeof(ws));
@@ -78,8 +83,8 @@ static void configure_slave(int fd, int cols, int rows) {
         tio.c_oflag |= (OPOST | ONLCR);
         tio.c_lflag |= (ISIG | ICANON | ECHO | ECHOE | ECHOK);
         tio.c_cflag |= (CS8 | CREAD);
-        tio.c_cc[VINTR] = 3;   // Ctrl-C
-        tio.c_cc[VQUIT] = 28;  /* Ctrl-\ */
+        tio.c_cc[VINTR] = 3;    /* Ctrl-C */
+        tio.c_cc[VQUIT] = 28;   /* Ctrl-\ */
         tio.c_cc[VERASE] = 127;
         tio.c_cc[VKILL] = 21;
         tio.c_cc[VEOF] = 4;
@@ -121,129 +126,92 @@ int main(int argc, char **argv) {
         close(master);
         return 1;
     }
-    // ptsname 返回静态缓冲，fork 前后都可能被覆盖 —— 先拷一份
+    // ptsname 返回静态缓冲，后面还要用，先拷一份
     char slave_path[256];
     strncpy(slave_path, slave_name, sizeof(slave_path) - 1);
     slave_path[sizeof(slave_path) - 1] = '\0';
 
-    // ---- 2. fork ----
-    pid_t pid = fork();
-    if (pid < 0) {
-        fprintf(stderr, "fork: %s\n", strerror(errno));
+    // ---- 2. 先打开从端（spawn 前就要设 termios）----
+    //
+    // 顺序很关键：**先 open 从端，再 posix_spawn(SETSID)**。
+    // 反过来的话，子进程处于新会话，而 PTY 从端设备节点只在原会话里
+    // 可见，open 会报 ENOENT。这是实测出来的（macOS 上同样如此）。
+    int slave = open(slave_path, O_RDWR);
+    if (slave < 0) {
+        fprintf(stderr, "open(%s): %s (uid=%d euid=%d)\n",
+                slave_path, strerror(errno), (int)getuid(), (int)geteuid());
         close(master);
         return 1;
     }
 
-    if (pid == 0) {
-        // ---- 子进程 ----
-        //
-        // ⚠ 顺序是这里最关键的一点，实测出来的：
-        //
-        //   1. **先 open(从端)** —— 必须在 setsid 之前
-        //   2. 再 setsid()
-        //   3. 再 TIOCSCTTY 把它设为控制终端
-        //   4. dup2 到 0/1/2
-        //
-        // 如果反过来（先 setsid 再 open 从端），open 会报
-        // ENOENT("No such file or directory") —— 因为 setsid 之后
-        // 该进程属于新会话，而 PTY 从端设备节点只在原会话里可见。
-        // 这个现象非常反直觉，查了很久；实测对比：
-        //   open→setsid : slave=4 ok, setsid ok      ✅
-        //   setsid→open : open ENOENT                ❌
-        //
-        // 另一个坑：从端必须在**任何 fork 让位之前**打开，否则主端
-        // 一旦无人持有，内核回收从端，同样 ENOENT。
+    // ---- 3. 设 termios / 窗口大小（对从端，等价于设给子进程）----
+    configure_slave(slave, cols, rows);
 
-        // 1. 先开从端（此时还在父进程的会话里，设备节点可见）
-        int slave = open(slave_path, O_RDWR);
-        if (slave < 0) {
-            fprintf(stderr, "open(%s): %s (uid=%d euid=%d)\n",
-                    slave_path, strerror(errno), (int)getuid(), (int)geteuid());
-            _exit(127);
-        }
-
-        // 2. 脱离原会话，成为新会话首进程。
-        //
-        // 如果本来就是首进程（Node 用 detached:true spawn 时会出现），
-        // setsid 会 EPERM。那就让位一次：fork 出孙进程，中间进程退出。
-        // 注意此时从端已经打开，孙进程继承它，不会因为主端无人持有
-        // 而被回收。
-        if (setsid() < 0) {
-            pid_t again = fork();
-            if (again == 0) {
-                if (setsid() < 0) {
-                    fprintf(stderr, "warn: setsid failed after fork: %s\n", strerror(errno));
-                }
-            } else if (again > 0) {
-                _exit(0);
-            } else {
-                fprintf(stderr, "fork: %s\n", strerror(errno));
-                _exit(127);
-            }
-        }
-
-        // 3. 设为控制终端。有了它才有 job control（bash 那句
-        //    "cannot set terminal process group" 就是缺这一步）。
-        //    失败不致命，继续。
-        ioctl(slave, TIOCSCTTY, 0);
-
-        // 4. 设窗口大小与 termios（echo/ICRNL/ISIG 等行规程）
-        configure_slave(slave, cols, rows);
-
-        // 5. 接到标准流
-        dup2(slave, STDIN_FILENO);
-        dup2(slave, STDOUT_FILENO);
-        dup2(slave, STDERR_FILENO);
-        if (slave > STDERR_FILENO) close(slave);
-
-        // 子进程不需要主端
-        close(master);
-
-        // 重置信号处理，避免继承父进程的忽略设置
-        signal(SIGINT, SIG_DFL);
-        signal(SIGQUIT, SIG_DFL);
-        signal(SIGTERM, SIG_DFL);
-        signal(SIGPIPE, SIG_DFL);
-        signal(SIGHUP, SIG_DFL);
-        signal(SIGTTOU, SIG_DFL);
-        signal(SIGTTIN, SIG_DFL);
-        signal(SIGCHLD, SIG_DFL);
-
-        execvp(child_argv[0], child_argv);
-        fprintf(stderr, "execvp(%s): %s\n", child_argv[0], strerror(errno));
-        _exit(127);
+    // ---- 4. posix_spawn 起 shell ----
+    posix_spawn_file_actions_t actions;
+    posix_spawn_file_actions_init(&actions);
+    // 从端 → 0/1/2。这是 PTY 的标准接法。
+    posix_spawn_file_actions_adddup2(&actions, slave, STDIN_FILENO);
+    posix_spawn_file_actions_adddup2(&actions, slave, STDOUT_FILENO);
+    posix_spawn_file_actions_adddup2(&actions, slave, STDERR_FILENO);
+    // 关掉多余副本（dup2 之后 slave 已不需要）
+    if (slave > STDERR_FILENO) {
+        posix_spawn_file_actions_addclose(&actions, slave);
     }
 
-    // ---- 3. 父进程：常驻转发 ----
-    //
-    // 为什么不能「交出 fd 就退出」：
-    // Node 的 spawn(stdio:['ignore','pipe','pipe','pipe']) 会为 fd 3
-    // 创建一根管道，helper 的 dup2(master,3) 覆盖的是这根管道的写端。
-    // helper 一旦退出，管道写端关闭，Node 侧的 Socket 立刻 end ——
-    // 于是拿不到任何 PTY 数据（实测：[fd3] end 紧接着 [helper exit]）。
-    //
-    // 所以 helper 必须**一直活着**，充当 PTY 主端与 Node 之间的搬运工：
-    //   · PTY 主端 → stdout（Node 读 stdout 就是 shell 输出）
-    //   · stdin（Node 写入）→ PTY 主端
-    //   · 同时监视子进程退出，把它转成 helper 自己的退出码
-    //
-    // 这样 Node 侧只需要一对普通管道，不涉及任何 fd 传递技巧。
+    posix_spawnattr_t attr;
+    posix_spawnattr_init(&attr);
 
-    // 关掉从端在父进程的副本（子进程已持有）
-    // master 保持打开。
+    // POSIX_SPAWN_SETSID —— 新会话，等价于 fork 后调 setsid()。
+    // 没有它，子进程和内核共用一个进程组，Ctrl-C 会打到内核自己。
+    short flags = POSIX_SPAWN_SETSID;
 
-    // 通知 Node 子进程 pid（第一行，便于解析）
+    // 信号全部复位成默认：不能继承内核那边的忽略设置，
+    // 否则 Ctrl-C（SIGINT）会被无声吞掉。
+    sigset_t empty;
+    sigemptyset(&empty);
+    sigset_t defaults;
+    sigemptyset(&defaults);
+    sigaddset(&defaults, SIGINT);
+    sigaddset(&defaults, SIGQUIT);
+    sigaddset(&defaults, SIGTERM);
+    sigaddset(&defaults, SIGPIPE);
+    sigaddset(&defaults, SIGHUP);
+    sigaddset(&defaults, SIGTTOU);
+    sigaddset(&defaults, SIGTTIN);
+    sigaddset(&defaults, SIGCHLD);
+    posix_spawnattr_setsigdefault(&attr, &defaults);
+    posix_spawnattr_setsigmask(&attr, &empty);
+    flags |= POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK;
+
+    posix_spawnattr_setflags(&attr, flags);
+
+    pid_t pid = 0;
+    int rc = posix_spawn(&pid, child_argv[0], &actions, &attr,
+                         child_argv, environ);
+    posix_spawn_file_actions_destroy(&actions);
+    posix_spawnattr_destroy(&attr);
+
+    if (rc != 0) {
+        fprintf(stderr, "posix_spawn(%s): %s\n", child_argv[0], strerror(rc));
+        close(slave);
+        close(master);
+        return 1;
+    }
+
+    // 父进程不再需要从端 —— 留着会让「shell 退出」检测变迟钝
+    // （从端还有引用时主端 read 不会返回 EIO）。
+    close(slave);
+
+    // ---- 5. 常驻转发 ----
     printf("PID %d\n", (int)pid);
     fflush(stdout);
 
-    // 忽略 SIGPIPE：Node 侧关闭后写入不应杀死 helper
     signal(SIGPIPE, SIG_IGN);
-    signal(SIGWINCH, SIG_IGN);
 
     int stdin_open = 1;
     char buf[4096];
 
-    // 用 select 同时等「Node 写入」和「PTY 输出」
     for (;;) {
         fd_set rfds;
         FD_ZERO(&rfds);
@@ -254,17 +222,16 @@ int main(int argc, char **argv) {
             if (STDIN_FILENO > maxfd) maxfd = STDIN_FILENO;
         }
 
-        int rc = select(maxfd + 1, &rfds, NULL, NULL, NULL);
-        if (rc < 0) {
+        int sel = select(maxfd + 1, &rfds, NULL, NULL, NULL);
+        if (sel < 0) {
             if (errno == EINTR) continue;
             break;
         }
 
-        // 子进程退出？
+        // 子进程退出？先把 PTY 里剩余输出排空再收工。
         int status = 0;
         pid_t done = waitpid(pid, &status, WNOHANG);
         if (done == pid) {
-            // 把 PTY 里剩余的输出排空再退出
             for (;;) {
                 ssize_t n = read(master, buf, sizeof(buf));
                 if (n <= 0) break;
@@ -273,7 +240,6 @@ int main(int argc, char **argv) {
             }
             int code = WIFEXITED(status) ? WEXITSTATUS(status)
                      : WIFSIGNALED(status) ? 128 + WTERMSIG(status) : 0;
-            fprintf(stderr, "child exited %d\n", code);
             return code;
         }
 
@@ -284,6 +250,8 @@ int main(int argc, char **argv) {
                 fflush(stdout);
             } else if (n < 0 && errno != EINTR && errno != EAGAIN) {
                 // EIO = 从端全部关闭（shell 退出）
+                break;
+            } else if (n == 0) {
                 break;
             }
         }
@@ -301,7 +269,7 @@ int main(int argc, char **argv) {
                     off += w;
                 }
             } else {
-                // Node 侧关闭了 stdin：不再监听，但继续转发 PTY 输出
+                // Node 侧关闭 stdin：不再监听，但继续转发 PTY 输出
                 stdin_open = 0;
             }
         }

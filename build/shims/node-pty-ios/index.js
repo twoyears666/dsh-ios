@@ -90,6 +90,42 @@ function findHelper() {
   return null;
 }
 
+/**
+ * 诊断：helper 为什么没被采用。
+ *
+ * 静默降级是这个 bug 藏了这么久的原因 —— 退回管道后 bash 只会报
+ * "no job control"，zsh 干脆不读键，完全看不出是 helper 没起来。
+ * 这里把每个候选路径的具体失败原因记下来，供上层显示到终端。
+ */
+function diagnoseHelper() {
+  const lines = [];
+  const fromEnv = process.env.DSH_PTY_HELPER;
+  if (fromEnv) {
+    if (fs.existsSync(fromEnv)) lines.push(`DSH_PTY_HELPER=${fromEnv} ✅`);
+    else lines.push(`DSH_PTY_HELPER=${fromEnv} ❌ 不存在`);
+  }
+  const candidates = [
+    path.join(__dirname, 'pty_helper'),
+    path.join(__dirname, 'bin', 'pty_helper'),
+    '/var/jb/usr/lib/dsh/bin/pty_helper',
+  ];
+  for (const c of candidates) {
+    try {
+      const st = fs.statSync(c);
+      const mode = (st.mode & 0o777).toString(8);
+      try {
+        fs.accessSync(c, fs.constants.X_OK);
+        lines.push(`${c} ✅ 可执行 (mode ${mode})`);
+      } catch (e) {
+        lines.push(`${c} ❌ 存在但不可执行 (mode ${mode}, ${e.code})`);
+      }
+    } catch (e) {
+      lines.push(`${c} ❌ ${e.code}`);
+    }
+  }
+  return lines;
+}
+
 let helperPath;
 let helperChecked = false;
 function helper() {
@@ -331,6 +367,21 @@ class PipeProcess extends EventEmitter {
   }
 
   onData(cb) {
+    // 退回管道时，先把原因作为第一段输出发给终端 ——
+    // 否则用户只看到 "no job control"，完全不知道是 helper 没起来。
+    if (this.ptyFallbackReason) {
+      const reason = this.ptyFallbackReason;
+      this.ptyFallbackReason = undefined;
+      setImmediate(() => {
+        try {
+          let msg = `\r\n[DSH] ${reason}\r\n`;
+          if (this.ptyDiagnostics && this.ptyDiagnostics.length > 0) {
+            for (const line of this.ptyDiagnostics) msg += `[DSH]   ${line}\r\n`;
+          }
+          cb(msg);
+        } catch {}
+      });
+    }
     this.on('data', cb);
     return { dispose: () => this.off('data', cb) };
   }
@@ -387,12 +438,19 @@ function spawn(file, args, options) {
     try {
       return new PtyProcess(file, args || [], opts, bin);
     } catch (e) {
-      // helper 起不来就退回管道，保证 bash 工具还能用
-      if (opts.env) opts.env.DSH_PTY_FALLBACK = '1';
-      return new PipeProcess(file, args || [], opts);
+      // helper 构造失败：退回管道，但把原因记到实例上，
+      // 让终端能显示出来（不要再静默降级）。
+      const p = new PipeProcess(file, args || [], opts);
+      p.ptyFallbackReason =
+        `pty_helper 启动失败: ${e && e.message ? e.message : e}`;
+      return p;
     }
   }
-  return new PipeProcess(file, args || [], opts);
+  const p = new PipeProcess(file, args || [], opts);
+  p.ptyFallbackReason =
+    '找不到 pty_helper（终端退回管道模式：无 job control、zsh 输入不了）';
+  p.ptyDiagnostics = diagnoseHelper();
+  return p;
 }
 
 /**
@@ -410,5 +468,5 @@ function helperPathForDiagnostics() {
   return helper();
 }
 
-module.exports = { spawn, usingRealPty, helperPathForDiagnostics };
+module.exports = { spawn, usingRealPty, helperPathForDiagnostics, diagnoseHelper };
 module.exports.default = module.exports;

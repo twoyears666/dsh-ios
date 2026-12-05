@@ -111,6 +111,43 @@ for _n in "$JB/Applications/DSH.app/runtime/node" "$D/bin/node"; do
     [ -f "$_n" ] && chmod 755 "$_n" 2>/dev/null || true
 done
 
+# ---------------------------------------------------------------- 3.95 PTY helper 签名
+#
+# node-pty 的真 PTY 启动器。它是**独立可执行文件**，由内核 fork+exec 拉起，
+# 所以必须单独签名 —— 未签名的 Mach-O 在 iOS 上 execvp 会失败（EACCES），
+# shim 探测不到就静默退回管道模式，表现是：
+#     bash: cannot set terminal process group (-1): Operation not supported on socket
+#     bash: no job control in this shell
+# 而 zsh 更是完全收不到按键（zle 不读非 tty）。
+#
+# 注意 "on socket"：说明 stdin 是 Node 的 pipe（socketpair），
+# 也就是确认走的是退回路径、真 PTY 没生效。
+#
+# 用和 App 一样的 entitlements（需要 no-sandbox 才能开 /dev/ptmx）。
+PTY_HELPER="$D/node_modules/node-pty/pty_helper"
+if [ -f "$PTY_HELPER" ]; then
+    chmod 755 "$PTY_HELPER" 2>/dev/null || true
+    if command -v ldid >/dev/null 2>&1; then
+        ENT=""
+        [ -f "$JB/Applications/DSH.app/entitlements.plist" ] && ENT="$JB/Applications/DSH.app/entitlements.plist"
+        [ -n "$ENT" ] || { [ -f "$D/entitlements.plist" ] && ENT="$D/entitlements.plist"; }
+        if [ -n "$ENT" ]; then
+            ldid -S"$ENT" "$PTY_HELPER" 2>/dev/null \
+                && echo "  pty_helper 已伪签（含 no-sandbox）" \
+                || echo "  ⚠ pty_helper 伪签失败（终端会退回管道模式）"
+        else
+            ldid -S "$PTY_HELPER" 2>/dev/null \
+                && echo "  pty_helper 已伪签（默认 entitlements）" \
+                || echo "  ⚠ pty_helper 伪签失败"
+        fi
+    else
+        echo "  ⚠ 无 ldid，pty_helper 无法执行（终端会退回管道模式）"
+    fi
+    chown 501:501 "$PTY_HELPER" 2>/dev/null || true
+else
+    echo "  ⚠ 找不到 pty_helper（终端将退回管道模式，zsh 输入不了）"
+fi
+
 # ---------------------------------------------------------------- 4. 原生 App
 APP="$JB/Applications/DSH.app"
 if [ -d "$APP" ]; then
