@@ -62,7 +62,7 @@ jobs:
           if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
             PKGVER="${GITHUB_REF_NAME#v}"     # 打 tag 时 tag 就是权威
           else
-            PKGVER="1.0.0-rc10"
+            PKGVER="1.0.0-rc11"
           fi
           echo "kernel=$KERNEL" >> "$GITHUB_OUTPUT"
           echo "pkgver=$PKGVER"  >> "$GITHUB_OUTPUT"
@@ -142,6 +142,39 @@ jobs:
           chmod +x build/build-app.sh
           bash build/build-app.sh build/app
 
+      - name: 编译 PTY helper（真终端必需）
+        run: |
+          # node-pty 是原生 addon，iOS 没有预编译产物。我们用 C helper
+          # 开真 PTY —— 管道模拟会让 bash 报 "no job control"、
+          # 让 zsh 的 zle 完全不读键（表现为「中文只能看到拼音」）。
+          #
+          # ⚠ 必须在 macOS runner 上编译：build-cli 是 ubuntu，
+          # 没有 xcrun / iOS SDK。产物通过 artifact 传给 build-cli。
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          SRC=build/shims/node-pty-ios/pty_helper.c
+          OUT=build/pty-helper/pty_helper
+          test -f "$SRC" || { echo "❌ 找不到 $SRC"; exit 1; }
+          mkdir -p build/pty-helper
+
+          xcrun --sdk iphoneos clang \
+            -isysroot "$SDK" \
+            -arch arm64 \
+            -miphoneos-version-min=14.0 \
+            -O2 -Wall \
+            -o "$OUT" "$SRC"
+          chmod 755 "$OUT"
+
+          file "$OUT"
+          file "$OUT" | grep -q 'Mach-O 64-bit executable arm64' \
+            || { echo "❌ pty_helper 不是 arm64 Mach-O"; exit 1; }
+          echo "✅ pty_helper 编译完成 ($(wc -c < "$OUT") 字节)"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pty-helper
+          path: build/pty-helper/pty_helper
+          if-no-files-found: error
+
       - name: 校验产物
         run: |
           APP=build/app/DSH.app
@@ -164,10 +197,16 @@ jobs:
   # 2. 构建 CLI + 依赖树（ubuntu，用 Python 生成 deb）
   # ==========================================================================
   build-cli:
-    needs: version
+    needs: [version, build-app]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: 下载 PTY helper
+        uses: actions/download-artifact@v4
+        with:
+          name: pty-helper
+          path: build/pty-helper
 
       - uses: actions/setup-node@v4
         with:
@@ -292,35 +331,17 @@ jobs:
       - name: 打 iOS 补丁
         run: node build/scripts/patch-ios.js build/work/npm/node_modules
 
-      - name: 编译 PTY helper（真终端必需）
+      - name: 装入 PTY helper
         run: |
-          # node-pty 是原生 addon，iOS 没有预编译产物。我们用 C helper
-          # 开真 PTY —— 管道模拟会让 bash 报 "no job control"、
-          # 让 zsh 的 zle 完全不读键（表现为「中文只能看到拼音」）。
-          #
-          # 用 iOS SDK 交叉编译，确保 ABI 与设备一致。
-          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
-          SRC=build/work/npm/node_modules/node-pty/pty_helper.c
-          OUT=build/work/npm/node_modules/node-pty/pty_helper
-
-          # prune 把 node-pty 整包换成了 shims/node-pty-ios，
-          # 所以源码在 shim 目录里
-          SRC=build/shims/node-pty-ios/pty_helper.c
-          test -f "$SRC" || { echo "❌ 找不到 $SRC"; exit 1; }
-
-          xcrun --sdk iphoneos clang \
-            -isysroot "$SDK" \
-            -arch arm64 \
-            -miphoneos-version-min=14.0 \
-            -O2 -Wall \
-            -o "$OUT" "$SRC"
-          chmod 755 "$OUT"
-
-          # 校验：必须是 arm64 Mach-O，且符号可解析
-          file "$OUT"
-          file "$OUT" | grep -q 'Mach-O 64-bit executable arm64' \
-            || { echo "❌ pty_helper 不是 arm64 Mach-O"; exit 1; }
-          echo "✅ pty_helper 编译完成 ($(wc -c < "$OUT") 字节)"
+          # prune 把 node-pty 整包换成了 shims/node-pty-ios（纯 JS），
+          # 但 helper 是编译产物，不在仓库里 —— 从 build-app 的 artifact
+          # 拿过来放进同一个包目录（shim 用 __dirname 找它）。
+          NM=build/work/npm/node_modules
+          SRC=build/pty-helper/pty_helper
+          test -f "$SRC" || { echo "❌ 缺 pty_helper artifact"; exit 1; }
+          install -m 755 "$SRC" "$NM/node-pty/pty_helper"
+          file "$NM/node-pty/pty_helper"
+          echo "✅ pty_helper 已装入 node-pty"
 
       - name: 组装 payload
         run: |
