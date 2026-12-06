@@ -19,8 +19,11 @@ https://twoyears666.github.io/twoyears-repo/
 源未签名，Sileo 会提示风险，需要选择信任。
 
 源在独立仓库 [twoyears-repo](https://github.com/twoyears666/twoyears-repo)，
-由 GitHub Pages 托管（标准 `dists/` 布局）。本仓库只负责出 deb，
-源仓库每天拉一次最新 deb 重新发布。
+由 GitHub Pages 托管。本仓库只负责出 deb，源仓库每天拉一次最新 deb
+重新发布。
+
+站点同时提供两种索引布局（`dists/stable/` 和根下 flat）—— 不同客户端
+加源时先试的探测路径不一样，只给一种会有客户端 404 放弃。
 
 这是 twoyears 的**总集源** —— 一个地址聚合多个项目的包。目前包含：
 
