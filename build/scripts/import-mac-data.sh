@@ -136,12 +136,51 @@ echo "会话数: $(find "$DATA/sessions" -mindepth 2 -maxdepth 2 -type d 2>/dev/
 echo "附件数: $(find "$DATA/attachments" -type f 2>/dev/null | wc -l | tr -d ' ')"
 echo "技能数: $(find "$DATA/skills" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l | tr -d ' ')"
 echo
-echo "下一步：重启内核让会话列表重新扫描"
+# ---------------------------------------------------------------- 重启内核
+#
+# 为什么不是 dsh-ctl restart：
+#   cmd_start 在这台设备上**不能真正启动内核**（launchd 不会 spawn
+#   我们的 job），它只会打印「请打开 DeepSeek Harness」并返回 1。
+#   而 cmd_stop 还会顺手关掉保活（写 keepalive.disabled）。
+#   所以 dsh-ctl restart = 停掉 + 起不来 + 保活被关，反而更糟。
+#
+# 正确做法：只杀内核进程，不动保活标记，然后让用户打开 App ——
+# App 的 startKernel 会 spawn 一个新内核，它启动时会重新扫描
+# data/sessions/，导入的会话就出现了。
+#
+# 杀进程用 argv 模式匹配（和 dsh-ctl 一致），**绝不对 pidfile 里的
+# 裸 PID 发信号** —— 那个 PID 可能是过期的，会误伤别的进程。
+# 之前装包时设备重启过一次，最可疑的就是裸 PID kill。
+
+echo "停止旧内核…"
+KERNEL_ARGV="/var/jb/usr/lib/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js"
+LAUNCHER_ARGV="/var/jb/usr/bin/dsh web"
+
+if pgrep -f "$KERNEL_ARGV" >/dev/null 2>&1 || pgrep -f "$LAUNCHER_ARGV" >/dev/null 2>&1; then
+    pkill -f "$KERNEL_ARGV" 2>/dev/null || true
+    pkill -f "$LAUNCHER_ARGV" 2>/dev/null || true
+    # 等端口释放
+    i=0
+    while [ $i -lt 20 ]; do
+        nc -z 127.0.0.1 3080 2>/dev/null || break
+        i=$((i + 1))
+        sleep 0.2
+    done
+    rm -f "$ROOT/config/kernel.pid" 2>/dev/null || true
+    echo "  ✅ 旧内核已停止"
+else
+    echo "  旧内核没在跑，跳过"
+fi
+
 echo
-echo "  dsh-ctl restart"
+echo "=== 下一步：打开 DeepSeek Harness App ==="
 echo
-echo "（App 界面没有重启按钮，只有加载页。要么用 dsh-ctl，"
-echo "  要么让 DSH 里的 agent 替你执行这条命令。）"
+echo "App 启动时会自动拉起新内核，新内核会重新扫描会话目录，"
+echo "导入的会话就出现在列表里了。"
+echo
+echo "⚠ 注意：App 界面只有一个加载页（转圈 + 状态文字），"
+echo "   没有重启按钮或菜单 —— 你只需要把 App 切到前台即可。"
+echo "   如果 App 已经在前台，切到后台再切回来。"
 echo
 echo "注意：会话会归在 Mac 的工作区分组名下（--Users-ipadbookpro-...），"
 echo "      能正常打开阅读，只是分组名是 Mac 的路径。"
