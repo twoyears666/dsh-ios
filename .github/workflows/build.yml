@@ -67,7 +67,7 @@ jobs:
           if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
             PKGVER="${GITHUB_REF_NAME#v}"     # 打 tag 时 tag 就是权威
           else
-            PKGVER="1.0.5"
+            PKGVER="1.0.6"
           fi
           echo "kernel=$KERNEL" >> "$GITHUB_OUTPUT"
           echo "pkgver=$PKGVER"  >> "$GITHUB_OUTPUT"
@@ -397,6 +397,47 @@ jobs:
               "$JB/usr/lib/dsh/node_modules/@deepseek-ai/dsh-web-frontend/dist"
           find "$JB" -name '*.node' -delete
 
+      - name: 安装 pnpm（纯 JS 发行版）
+        run: |
+          # dsh 的 `dsh plugin add` 通过 pnpm 装插件。pnpm 必须是**纯 JS**
+          # 发行版 —— iOS 上不能有原生二进制。
+          #
+          # 之前 CI 只带了 wrapper（/usr/bin/pnpm），本体 libexec/pnpm 从没
+          # 装过，所以 `pnpm` 是个空壳：跑起来直接报「未安装」exit 69。
+          # 本地 build.sh 从 Mac app 里拷，所以本地构建是好的，只有 CI 缺。
+          #
+          # 版本跟 Mac 端保持一致（11.28.5），那是 dsh 实际测过的。
+          PNPM_VERSION=11.28.5
+          DEST="$GITHUB_WORKSPACE/build/root/var/jb/usr/lib/dsh/libexec/pnpm"
+
+          TMP=$(mktemp -d)
+          cd "$TMP"
+          npm pack "pnpm@$PNPM_VERSION" --silent >/dev/null
+          tar xzf pnpm-*.tgz
+          test -f package/bin/pnpm.cjs || { echo "❌ pnpm 包里没有 bin/pnpm.cjs"; exit 1; }
+
+          mkdir -p "$DEST"
+          cp -R package/. "$DEST/"
+
+          # 剔除原生依赖（失败会 fallback 到 copy，纯 JS 可跑）
+          rm -rf "$DEST"/dist/node_modules/@reflink/* 2>/dev/null || true
+          find "$DEST" -name '*.node' -delete 2>/dev/null || true
+          # 文档省体积
+          find "$DEST" -maxdepth 1 -name '*.md' -delete 2>/dev/null || true
+
+          cd "$GITHUB_WORKSPACE"
+          rm -rf "$TMP"
+
+          echo "pnpm 体积: $(du -sh "$DEST" | cut -f1)"
+          echo "残留 .node: $(find "$DEST" -name '*.node' | wc -l | tr -d ' ')"
+
+          # 真的跑一次 —— 光看文件在不算数
+          VER=$(node "$DEST/bin/pnpm.cjs" --version)
+          echo "pnpm --version → $VER"
+          test "$VER" = "$PNPM_VERSION" \
+            || { echo "❌ pnpm 版本不符（期望 $PNPM_VERSION）"; exit 1; }
+          echo "✅ pnpm 可用"
+
       - name: 断言真机回归点已修
         run: |
           # 这三条都是真机上翻过车的，加断言防止静默回归。
@@ -675,6 +716,7 @@ jobs:
           for f in usr/bin/dsh usr/bin/dsh-doctor usr/bin/dsh-url \
                    Applications/DSH.app/runtime/node usr/lib/dsh/ios-image-shim.mjs \
                    usr/lib/dsh/tier.sh usr/lib/dsh/smoke.js usr/lib/dsh/fetch-shim.cjs \
+                   usr/lib/dsh/libexec/pnpm/bin/pnpm.cjs \
                    Applications/DSH.app/entitlements.plist \
                    usr/lib/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js \
                    usr/lib/dsh/node_modules/@local/dsh-sandbox-ios/lib/index.js \
@@ -719,10 +761,59 @@ jobs:
               echo "  ✅ $f"
           done
 
-      - name: 打包 deb
+      - name: 打包 deb（拆分 Node 运行时）
         run: |
           mkdir -p build/dist
-          python3 build/tools/mkdeb.py build/root "build/dist/com.twoyears.dsh_${{ needs.version.outputs.pkgver }}_iphoneos-arm64.deb"
+
+          # Node 二进制 ~79 MiB 且几乎不变，dsh 本体（node_modules + Gecko）
+          # 才是常变的部分。拆成独立包之后：
+          #   · 升级 dsh 不用重下 Node
+          #   · Node 作为 Depends 出现在 Sileo 里
+          #
+          # 为什么 Node 不能挪出 App bundle：iOS 上 App 只能 exec
+          # **自己 bundle 内**的二进制，路径是固定的。
+          NODE_VERSION=24.19.0
+          rm -rf build/root-node
+          python3 build/scripts/split-node.py \
+            --root build/root \
+            --node-root build/root-node \
+            --node-version "$NODE_VERSION" \
+            --dsh-version "${{ needs.version.outputs.pkgver }}"
+
+          python3 build/tools/mkdeb.py build/root \
+            "build/dist/com.twoyears.dsh_${{ needs.version.outputs.pkgver }}_iphoneos-arm64.deb"
+          python3 build/tools/mkdeb.py build/root-node \
+            "build/dist/com.twoyears.node_${NODE_VERSION}_iphoneos-arm64.deb"
+
+          ls -lh build/dist/*.deb
+
+      - name: 断言拆分正确
+        run: |
+          # Node 只应该在 Node 包里，dsh 包里不该有
+          DEB_NODE=$(ls build/dist/com.twoyears.node_*.deb)
+          DEB_DSH=$(ls build/dist/com.twoyears.dsh_*.deb)
+
+          node_has() {
+            ar p "$1" "$(ar t "$1" | grep '^data\.tar\.')" | tar tf - 2>/dev/null \
+              | grep -c "$2" || true
+          }
+
+          echo "=== Node 包 ==="
+          test "$(node_has "$DEB_NODE" 'Applications/DSH.app/runtime/node$')" = "1" \
+            || { echo "❌ Node 包里没有 node"; exit 1; }
+          echo "  ✅ 含 node"
+
+          echo "=== dsh 包 ==="
+          test "$(node_has "$DEB_DSH" 'Applications/DSH.app/runtime/node$')" = "0" \
+            || { echo "❌ dsh 包里还有 node（应该被拆走）"; exit 1; }
+          echo "  ✅ 不含 node"
+
+          # dsh 必须依赖 Node 包
+          CTL=$(TMPD=$(mktemp -d); ar p "$DEB_DSH" "$(ar t "$DEB_DSH" | grep '^control\.tar\.')" > "$TMPD/c.tar"; tar -xf "$TMPD/c.tar" -C "$TMPD" ./control 2>/dev/null; cat "$TMPD/control"; rm -rf "$TMPD")
+          echo "$CTL" | grep -E '^Depends:' | head -1
+          echo "$CTL" | grep -q 'com.twoyears.node' \
+            || { echo "❌ dsh 的 Depends 里没有 com.twoyears.node"; exit 1; }
+          echo "  ✅ Depends 含 com.twoyears.node"
 
       - name: 断言 bash 依赖策略
         run: |
@@ -733,7 +824,10 @@ jobs:
           #
           # 代价用运行时兜底补偿：App 的 detectedShell 按
           # bash → zsh → sh 探测，bash 不可用时自动退到 zsh。
-          DEB=$(ls build/dist/*.deb | head -1)
+          # 明确指定 dsh 包 —— 现在 dist 里有两个 deb（dsh + node），
+          # 用 `ls *.deb | head -1` 靠字母序不稳定。
+          DEB=$(ls build/dist/com.twoyears.dsh_*.deb | head -1)
+          test -f "$DEB" || { echo "❌ 找不到 dsh 的 deb"; exit 1; }
           # ar 不支持通配成员名，先列出来再取（控制包可能是 .xz/.gz/.zst）
           MEMBER=$(ar t "$DEB" | grep '^control\.tar\.' | head -1)
           test -n "$MEMBER" || { echo "❌ deb 里没有 control.tar.*"; exit 1; }
@@ -758,10 +852,14 @@ jobs:
 
       - name: 验证 deb
         run: |
-          DEB=$(ls build/dist/*.deb)
-          echo "产物: $DEB"
-          ls -lh "$DEB"
-          python3 build/tools/verify-deb.py "$DEB"
+          # 现在有两个包（dsh + node），逐个校验。
+          # verify-deb.py 会按 control 里的 Package 字段切换检查集。
+          ls -lh build/dist/*.deb
+          RC=0
+          for DEB in build/dist/*.deb; do
+            python3 build/tools/verify-deb.py "$DEB" || RC=1
+          done
+          exit $RC
 
       - uses: actions/upload-artifact@v4
         with:
@@ -814,9 +912,8 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO_TAG: repo
-          REPO_SOURCES: |
-            # Reynard 浏览器 tweaks（gecko-shell 的 GitHub Pages 源）
-            https://twoyears666.github.io/gecko-shell/
+          REPO_SOURCES: ""
+
           EXTRA_DEBS: "build/dist/*.deb"
         run: bash build/scripts/publish-repo.sh
 

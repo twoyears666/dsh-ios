@@ -163,7 +163,15 @@ if [ -d "$PNPM_SRC" ]; then
           "$JB/usr/lib/dsh/libexec/pnpm/README.md"
     # 确保没有 .node
     find "$JB/usr/lib/dsh/libexec/pnpm" -name '*.node' -delete 2>/dev/null || true
-    log "  pnpm 就绪（无原生依赖）"
+    # 真的跑一次 —— 光看文件在不算数。
+    # 之前 CI 只带 wrapper 不带本体，pnpm 是空壳（exit 69），
+    # 而没有任何检查发现它，直到用户报「pnpm 缺失」。
+    PNPM_VER=$(node "$JB/usr/lib/dsh/libexec/pnpm/bin/pnpm.cjs" --version 2>/dev/null || echo FAIL)
+    if [ "$PNPM_VER" = "FAIL" ]; then
+        warn "  pnpm 装了但跑不起来（dsh plugin 子命令会失败）"
+    else
+        log "  pnpm 就绪（$PNPM_VER，无原生依赖）"
+    fi
 else
     warn "  未找到 pnpm 发行版，dsh plugin 子命令不可用"
 fi
@@ -244,29 +252,13 @@ WRAPPER
 chmod 755 "$JB/usr/bin/dsh"
 
 # 3.5 pnpm wrapper
-cat > "$JB/usr/bin/pnpm" <<'PNPMWRAP'
-#!/bin/sh
-# pnpm —— 包内纯 JS 发行版
-set -e
-D=/var/jb/usr/lib/dsh
-H="${DSH_HOME:-/var/jb/var/mobile/.dsh}"
-NODE="${DSH_NODE:-$D/bin/node}"
-PNPM_CJS="$D/libexec/pnpm/bin/pnpm.cjs"
-
-[ -f "$PNPM_CJS" ] || { echo "pnpm: 未安装（$PNPM_CJS 缺失）" >&2; exit 69; }
-
-PNPM_HOME="$H/pnpm";                  export PNPM_HOME
-XDG_DATA_HOME="$H/pnpm-data";         export XDG_DATA_HOME
-XDG_CACHE_HOME="$H/pnpm-cache";       export XDG_CACHE_HOME
-npm_config_cache="$H/npm-cache";      export npm_config_cache
-npm_config_store_dir="$H/pnpm/store"; export npm_config_store_dir
-for d in "$PNPM_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" "$npm_config_cache"; do
-    mkdir -p "$d" 2>/dev/null || true
-done
-
-exec "$NODE" $DSH_NODE_FLAGS --expose-internals "$PNPM_CJS" "$@"
-PNPMWRAP
-chmod 755 "$JB/usr/bin/pnpm"
+#
+# wrapper 本身是 payload 静态文件（build/payload/var/jb/usr/bin/pnpm），
+# CI 和本地构建都从那里来 —— 之前这里还另写了一份 heredoc，内容和
+# payload 那份**不一致**（本地版用旧的 DSH_HOME 默认值，会把 pnpm
+# store 写到 /var/jb/var/mobile/.dsh），等于本地构建悄悄降级。
+# 现在只有一处来源。
+log "  pnpm wrapper 来自 payload"
 
 # 3.6 默认环境
 cat > "$JB/etc/dsh/dsh.env" <<'ENVFILE'
@@ -633,14 +625,35 @@ chmod 755 "$ROOT/DEBIAN/postinst" "$ROOT/DEBIAN/prerm" 2>/dev/null || true
 
 # ---------------------------------------------------------------- 5. 打包
 log "打包 deb"
+# ---------------------------------------------------------------- 5b. 拆分 Node
+#
+# Node 二进制 ~79 MiB 且几乎不变，dsh 本体（node_modules + Gecko）才是
+# 常变的部分。拆成独立包之后升级 dsh 不用重下 Node，而且 Node 会作为
+# Depends 出现在 Sileo 里。
+#
+# 为什么 Node 不能挪出 App bundle：iOS 上 App 只能 exec **自己 bundle 内**
+# 的二进制，路径是固定的。
+NODE_VERSION="${DSH_NODE_VERSION:-24.19.0}"
+NODE_ROOT="$HERE/root-node"
+rm -rf "$NODE_ROOT"
+python3 "$HERE/scripts/split-node.py" \
+    --root "$ROOT" --node-root "$NODE_ROOT" \
+    --node-version "$NODE_VERSION" \
+    --dsh-version "$PKGVER" \
+    || die "拆分 Node 失败"
+
 OUT="$DIST/${PKGID}_${PKGVER}_${ARCH}.deb"
 python3 "$HERE/tools/mkdeb.py" "$ROOT" "$OUT"
+
+NODE_OUT="$DIST/com.twoyears.node_${NODE_VERSION}_${ARCH}.deb"
+python3 "$HERE/tools/mkdeb.py" "$NODE_ROOT" "$NODE_OUT"
 
 # ---------------------------------------------------------------- 6. 验证
 log "验证产物"
 [ -f "$OUT" ] || die "打包失败"
 FINAL_SIZE=$(du -h "$OUT" | awk '{print $1}')
 log "  产物: $OUT  ($FINAL_SIZE)"
+log "  Node:  $NODE_OUT  ($(du -h "$NODE_OUT" | awk '{print $1}'))"
 log "  Installed-Size: ${INSTALLED_SIZE} KB"
 
 echo

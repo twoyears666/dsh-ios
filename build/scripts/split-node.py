@@ -1,0 +1,212 @@
+#!/usr/bin/env python3
+"""
+split-node.py —— 把 Node 运行时从 dsh 包里拆出来，做成独立依赖包。
+
+## 为什么拆
+
+Node 二进制 78.7 MiB（未压缩），而它几乎不变；dsh 本体（node_modules
++ Gecko）才是经常变的部分。拆开之后：
+
+  · 升级 dsh 不用重新下载 Node
+  · Node 作为 `Depends` 出现在 Sileo 里，用户能看到它为什么被装
+  · 两个包可以独立发版
+
+## 为什么 Node 必须留在 App bundle 里
+
+iOS 上 App 只能 exec **自己 bundle 内**的二进制（bundle 外会被挡）。
+所以路径是固定的，不能挪到 `/var/jb/usr/lib/dsh-node/bin/node`：
+
+    /var/jb/Applications/DSH.app/runtime/node
+
+这意味着 Node 包会往 DSH.app 里写文件。dpkg 允许两个包共享目录
+（只有**文件**冲突才算冲突），所以：
+
+  · 目录 `DSH.app/runtime/` 由两个包共享
+  · `runtime/node` 只归 Node 包
+  · 卸载 dsh 时 Node 文件保留（目录非空，不会被删）
+  · 卸载 Node 时被 dsh 的 Depends 挡住
+
+## 用法
+
+    python3 split-node.py --root build/root --node-root build/root-node \\
+        --node-version 24.19.0 --dsh-version 1.0.6
+
+做的事：
+
+  1. 把 `build/root/var/jb/Applications/DSH.app/runtime/node` 移到
+     `build/root-node/...` 同一位置
+  2. 生成 `build/root-node/DEBIAN/{control,postinst}`
+  3. 给 `build/root/DEBIAN/control` 的 Depends 加上 Node 包
+"""
+
+import argparse
+import os
+import shutil
+import sys
+
+NODE_REL = 'var/jb/Applications/DSH.app/runtime/node'
+
+NODE_CONTROL = """Package: com.twoyears.node
+Name: Node.js runtime (for DSH)
+Version: {version}
+Section: Development
+Priority: optional
+Architecture: iphoneos-arm64
+Maintainer: twoyears <noreply@localhost>
+Installed-Size: {installed_kb}
+Description: Node.js {version} for jailbroken iOS (arm64)
+ Standalone Node.js runtime used by DeepSeek Harness.
+ .
+ Installed inside DSH.app because iOS only allows an app to execute
+ binaries that live in its own bundle. This package is a dependency of
+ com.twoyears.dsh -- install that instead of this one unless you know
+ what you need.
+"""
+
+NODE_PRERM = """#!/bin/sh
+# Node 运行时的 prerm。
+#
+# 什么都不做 —— 按本项目铁律，维护者脚本里不许调磁盘上的工具
+# （卸载过程中那些工具可能正在被 dpkg 删除，调了会失败甚至留下半配置）。
+#
+# 唯一值得提示的是：如果 dsh 内核还在跑，卸载 Node 之后下次启动会失败。
+# 但不在这里停内核 —— 停内核属于 App/dsh-ctl 的职责，不该在 dpkg 事务里做。
+
+echo "  提示：卸载 Node 运行时后，DeepSeek Harness 下次启动会失败。"
+echo "        如需恢复：重新安装 com.twoyears.node。"
+
+exit 0
+"""
+
+NODE_POSTINST = """#!/bin/sh
+# Node 运行时的 postinst。
+#
+# 极简：只修可执行位。Node 二进制是预编译好的（带 JIT 支持），
+# 在 App bundle 内执行不需要额外签名。
+#
+# 按本项目铁律：任何一步失败都不许让脚本失败 —— 维护者脚本非 0 退出
+# 会让 dpkg 把包标成「半配置」，之后 Sileo/dpkg 全部瘫痪。
+
+JB=/var/jb
+NODE="$JB/Applications/DSH.app/runtime/node"
+
+if [ -f "$NODE" ]; then
+    chmod 755 "$NODE" 2>/dev/null || true
+fi
+
+exit 0
+"""
+
+
+def read_control(path):
+    with open(path, encoding='utf-8') as f:
+        return f.read()
+
+
+def write_control(path, text):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, 'w', encoding='utf-8') as f:
+        f.write(text)
+
+
+def set_depends(control_text, extra):
+    """
+    在 control 的 Depends 里追加一项（已存在则不动）。
+
+    返回 (新文本, 是否改动)。
+    """
+    lines = control_text.splitlines()
+    for i, line in enumerate(lines):
+        if line.startswith('Depends:'):
+            if extra.split('(')[0].strip() in line:
+                return control_text, False
+            lines[i] = line.rstrip().rstrip(',') + ', ' + extra
+            return '\n'.join(lines) + '\n', True
+    # 没有 Depends 字段 → 插在 Architecture 后面
+    for i, line in enumerate(lines):
+        if line.startswith('Architecture:'):
+            lines.insert(i + 1, 'Depends: ' + extra)
+            return '\n'.join(lines) + '\n', True
+    lines.append('Depends: ' + extra)
+    return '\n'.join(lines) + '\n', True
+
+
+def main():
+    ap = argparse.ArgumentParser(description='把 Node 拆成独立依赖包')
+    ap.add_argument('--root', required=True, help='dsh 包根（会被就地修改）')
+    ap.add_argument('--node-root', required=True, help='Node 包根（会创建）')
+    ap.add_argument('--node-version', required=True,
+                    help='Node 版本，如 24.19.0（作为 Node 包版本）')
+    ap.add_argument('--dsh-version', default='',
+                    help='dsh 版本（只用于日志）')
+    ap.add_argument('--min-node', default='24.0.0',
+                    help='dsh 依赖的最低 Node 版本（默认 24.0.0）')
+    args = ap.parse_args()
+
+    src = os.path.join(args.root, NODE_REL)
+    if not os.path.isfile(src):
+        print(f'❌ 找不到 {src}', file=sys.stderr)
+        print('   （payload 里没有 Node 二进制，无法拆分）', file=sys.stderr)
+        return 1
+
+    size = os.path.getsize(src)
+    print(f'=== 拆分 Node 运行时 ===')
+    print(f'  源:   {src}')
+    print(f'  大小: {size / 1048576:.1f} MiB')
+    print(f'  版本: {args.node_version}')
+
+    # ---- 1. 移动 ----
+    dst = os.path.join(args.node_root, NODE_REL)
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    if os.path.exists(dst):
+        os.remove(dst)
+    shutil.move(src, dst)
+    os.chmod(dst, 0o755)
+    print(f'  →    {dst}')
+
+    # 顺手清掉空的 runtime 目录（dsh 包里不再需要它）
+    rt = os.path.dirname(src)
+    try:
+        if os.path.isdir(rt) and not os.listdir(rt):
+            os.rmdir(rt)
+    except OSError:
+        pass
+
+    # ---- 2. Node 包的 control / postinst ----
+    installed_kb = max(1, size // 1024)
+    write_control(os.path.join(args.node_root, 'DEBIAN', 'control'),
+                  NODE_CONTROL.format(version=args.node_version,
+                                      installed_kb=installed_kb))
+    postinst = os.path.join(args.node_root, 'DEBIAN', 'postinst')
+    write_control(postinst, NODE_POSTINST)
+    os.chmod(postinst, 0o755)
+    prerm = os.path.join(args.node_root, 'DEBIAN', 'prerm')
+    write_control(prerm, NODE_PRERM)
+    os.chmod(prerm, 0o755)
+    print(f'  已生成 {args.node_root}/DEBIAN/{{control,postinst,prerm}}')
+
+    # ---- 3. dsh 的 Depends ----
+    dsh_control = os.path.join(args.root, 'DEBIAN', 'control')
+    text = read_control(dsh_control)
+    dep = f'com.twoyears.node (>= {args.min_node})'
+    new_text, changed = set_depends(text, dep)
+    if changed:
+        write_control(dsh_control, new_text)
+        print(f'  dsh Depends 已加: {dep}')
+    else:
+        print(f'  dsh Depends 已有 {dep.split("(")[0].strip()}，不动')
+
+    # ---- 4. 汇报 ----
+    print()
+    print('✅ 拆分完成')
+    print(f'   dsh 包:  {args.root}（不含 Node）')
+    print(f'   Node 包: {args.node_root}（仅 {NODE_REL}）')
+    print()
+    print('   注意：手动 dpkg -i 装 dsh 时如果不先装 Node 包，')
+    print('   会因为 Depends 不满足而失败。用 Sileo 装（会自动补依赖），')
+    print('   或先 dpkg -i com.twoyears.node_*.deb。')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

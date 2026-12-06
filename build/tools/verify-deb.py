@@ -23,20 +23,35 @@ REQUIRED_CONTROL = [
 # deb 内的路径都带 rootless 前缀 var/jb/
 # node 现在在 App bundle 里：真机上 App 只有 exec 被挡，而执行自己
 # bundle 内的二进制是允许的。launchd plist 已移除（内核由 App 拉起）。
+# dsh 包的必需文件。
+#
+# 注意 Node 二进制**不在这里** —— 它被拆成了独立的 com.twoyears.node 包
+# （Node 约 79 MiB 且几乎不变，dsh 本体才是常变的部分）。dsh 通过
+# Depends 依赖它。见 build/scripts/split-node.py。
 REQUIRED_FILES = [
     "var/jb/usr/bin/dsh",
     "var/jb/usr/bin/dsh-doctor",
     "var/jb/usr/bin/dsh-url",
-    "var/jb/Applications/DSH.app/runtime/node",
     "var/jb/usr/lib/dsh/ios-image-shim.mjs",
+    # pnpm 纯 JS 发行版：`dsh plugin add` 靠它装插件。
+    # 之前 CI 只带 wrapper 不带本体，pnpm 是个空壳（exit 69）。
+    "var/jb/usr/lib/dsh/libexec/pnpm/bin/pnpm.cjs",
     "var/jb/usr/lib/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js",
     "var/jb/etc/dsh/dsh.env",
+]
+
+# Node 包（com.twoyears.node）的必需文件 —— 只有这一个。
+REQUIRED_FILES_NODE = [
+    "var/jb/Applications/DSH.app/runtime/node",
 ]
 
 EXECUTABLES = [
     "var/jb/usr/bin/dsh",
     "var/jb/usr/bin/dsh-doctor",
     "var/jb/usr/bin/dsh-url",
+]
+
+EXECUTABLES_NODE = [
     "var/jb/Applications/DSH.app/runtime/node",
 ]
 
@@ -148,6 +163,16 @@ def main() -> int:
             errors += ok(f"{f}: {fields[f][:60]}")
         else:
             errors += fail(f"缺少字段 {f}")
+
+    # 按包名切换「必需文件」检查集：
+    #   com.twoyears.node → 只查 Node 二进制
+    #   其它（dsh）       → 查 dsh 的完整清单
+    is_node_pkg = fields.get("Package") == "com.twoyears.node"
+    if is_node_pkg:
+        print("\n[2b] 这是 Node 运行时包，只校验 Node 二进制")
+        global REQUIRED_FILES, EXECUTABLES
+        REQUIRED_FILES = REQUIRED_FILES_NODE
+        EXECUTABLES = EXECUTABLES_NODE
 
     if fields.get("Architecture") not in ("iphoneos-arm64", "iphoneos-arm"):
         errors += fail(f"Architecture 不是 iOS: {fields.get('Architecture')}")

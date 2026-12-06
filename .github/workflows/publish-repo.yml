@@ -45,9 +45,11 @@ env:
   #
   # 不要把自己加进来 —— 现有资产已经通过 gh release download
   # 下载到本地了，再聚合一遍是重复劳动。
-  REPO_SOURCES: |
-    # Reynard 浏览器 tweaks（gecko-shell 的 GitHub Pages 源）
-    https://twoyears666.github.io/gecko-shell/
+  #
+  # 目前没有外部源。加新项目时在这里加一行源根 URL，例如：
+  #   https://xxx.github.io/yyy/
+  REPO_SOURCES: ""
+
 
 jobs:
   publish:

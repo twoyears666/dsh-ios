@@ -18,13 +18,26 @@ https://github.com/twoyears666/dsh-ios/releases/download/repo/
 
 源未签名，Sileo 会提示风险，需要选择信任。
 
-这是个**总集源** —— 一个地址聚合多个项目的包，目前包含：
+这是个**总集源** —— 一个地址可以聚合多个项目的包。目前包含：
 
-| 包 | 来源 |
+| 包 | 说明 |
 |---|---|
-| `com.twoyears.dsh` | 本仓库 |
-| `com.soum91.reynarddefault` | [gecko-shell](https://github.com/twoyears666/gecko-shell) |
-| `com.soum91.webkitpatch` | [gecko-shell](https://github.com/twoyears666/gecko-shell) |
+| `com.twoyears.dsh` | dsh 本体（App + Gecko + node_modules） |
+| `com.twoyears.node` | Node.js 24.19.0 运行时，**dsh 的必需依赖** |
+
+### 为什么 Node 是单独的包
+
+Node 二进制约 79 MiB 且几乎不变，而 dsh 本体（node_modules + Gecko）
+才是经常变的部分。拆开之后升级 dsh 不用重下 Node，而且 Node 会作为
+`Depends` 出现在 Sileo 里，用户能看到它为什么被装。
+
+Node 仍然装在 `DSH.app/runtime/node` —— iOS 只允许 App 执行**自己
+bundle 内**的二进制，这个路径没法挪。两个包共享 `DSH.app` 目录，
+但只有 Node 包拥有 `runtime/node` 这个文件，所以不冲突。
+
+> 手动 `dpkg -i` 装 dsh 时如果不先装 Node 包，会因 Depends 不满足而
+> 失败。用 Sileo 装（自动补依赖），或先装
+> `com.twoyears.node_*.deb`。
 
 **加新项目**：改 `.github/workflows/publish-repo.yml` 里的 `REPO_SOURCES`，
 一行一个源根 URL（要求扁平结构：`Release` + `Packages[.gz]` 在根下）。
