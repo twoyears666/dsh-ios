@@ -97,11 +97,36 @@ logs/          日志
 - **Office 渲染**不可用（libreoffice-kit 原生包是 macOS 的）
 - **图片**走纯 JS 层：只解析头部拿尺寸，不做缩放/转码
 
-## 沙箱
+## 沙箱：iOS 上是**关闭**的（danger-full-access）
 
-- 沙箱是**软限制**（纯 JS 实现，无内核级 landlock）
-- 不要依赖沙箱做安全边界
-- 文件操作前先确认路径存在
+不要期待任何沙箱限制 —— 这台设备上没有。
+
+dsh 的沙箱靠平台特定的限制链实现（`dsh-sandbox-local`）：
+
+```
+PLATFORM_CHAINS = {
+  linux:  ["bwrap", "landlock"],
+  darwin: ["seatbelt"],        # macOS 的 sandbox-exec
+  win32:  ["windows-acl"],
+}
+```
+
+iOS 的 `process.platform` 是 `"ios"`，**不在这张表里**。没有可用的链时
+`confine()` 会 fail closed —— 于是 agent 一跑命令就报「沙箱不可用」，
+什么都做不了。
+
+所以本移植版把 `DSH_PERMISSION_MODE` 设成 `danger-full-access`
+（App 的 kernelEnv 里写死的）。这不是配置疏忽，是 iOS 的固有限制：
+seatbelt 是 macOS 的，landlock 是 Linux 的，bwrap 需要 Linux 用户命名空间，
+iOS 一个都没有。
+
+**实际影响**：你的写操作没有任何边界，能写 mobile 用户能写的任何地方。
+所以：
+
+- 不要因为「沙箱会拦住」就执行危险的 `rm -rf` / 覆盖系统文件
+- 删除或覆盖前先确认路径（`ls` / `test -e`）
+- 用户数据在 `/var/mobile/Media/deepseek-harness/`，`/var/jb` 下是程序
+- 不要动 `/var/mobile/Library/`、`/var/jb/Library/` 这些系统目录
 
 ## 行为建议
 

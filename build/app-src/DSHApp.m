@@ -553,6 +553,28 @@ static NSInteger DSHProbeStatus(void) {
         @"DSH_WORKSPACES_DIR": [kDataRoot stringByAppendingPathComponent:@"workspaces"],
         @"DSH_LOG_DIR": [kDataRoot stringByAppendingPathComponent:@"logs"],
         @"DSH_CACHE_DIR": cache,
+        // 沙箱模式。iOS 上**必须**是 danger-full-access。
+        //
+        // dsh 的沙箱靠平台特定的限制链实现（dsh-sandbox-local）：
+        //     PLATFORM_CHAINS = {
+        //       linux: ["bwrap", "landlock"],
+        //       darwin: ["seatbelt"],
+        //       win32: ["windows-acl"],
+        //     }
+        // iOS 的 process.platform 是 "ios"，**不在这张表里** ——
+        // 没有可用的链，confine() 会 fail closed。而基础 bundle 的
+        // 默认值是 workspace-write：
+        //     mode: !!js process.env.DSH_PERMISSION_MODE ?? 'workspace-write'
+        // 于是 agent 一跑命令就报「沙箱不可用」，什么都干不了。
+        //
+        // iOS 没有内核级沙箱可用（seatbelt 是 macOS 的，landlock 是
+        // Linux 的，bwrap 要 Linux 用户命名空间）。既然限制不了，
+        // 就只能明确关掉，让工具能正常工作。
+        //
+        // 代价：agent 的写操作不再有边界，它能写 mobile 用户能写的
+        // 任何地方。这是 iOS 平台的固有限制，不是配置疏忽 ——
+        // AGENTS.md 里也明确写了「不要依赖沙箱做安全边界」。
+        @"DSH_PERMISSION_MODE": @"danger-full-access",
         @"DSH_WEB_TOKEN": kWebToken,       // 固定 token —— 与服务端补丁一致
         @"PIDFILE": [kDataRoot stringByAppendingPathComponent:@"config/kernel.pid"],
         @"PNPM_HOME": [cache stringByAppendingPathComponent:@"pnpm"],
