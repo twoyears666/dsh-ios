@@ -108,6 +108,24 @@ fi
 log "应用 iOS 适配补丁"
 node "$HERE/scripts/patch-ios.js" "$NM/node_modules" || die "补丁失败"
 
+# ---------------------------------------------------------------- 2c. 本移植版插件
+#
+# @local/dsh-sandbox-ios：iOS 上的软沙箱提供者。
+# 不放 npm，因为它依赖 dsh 内部 API，只对这份移植有意义。
+log "装入本移植版插件"
+for pdir in "$HERE"/plugins/*/; do
+    [ -d "$pdir" ] || continue
+    pname=$(basename "$pdir")
+    scope=$(node -p "require('$pdir/package.json').name.split('/')[0]" 2>/dev/null)
+    [ -n "$scope" ] || continue
+    dest="$NM/node_modules/$scope/$pname"
+    mkdir -p "$dest"
+    cp -R "$pdir/." "$dest/"
+    # 测试文件不进包
+    rm -f "$dest"/*.test.js "$dest"/test/*.js 2>/dev/null || true
+    log "  + $scope/$pname"
+done
+
 # ---------------------------------------------------------------- 3. 组装 payload
 log "组装 rootless payload"
 JB="$ROOT/var/jb"

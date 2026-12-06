@@ -710,6 +710,73 @@ PATCHES.push({
   check: 'esm',
 });
 
+// ---------------------------------------------------------------- 9b. iOS 沙箱放行
+//
+// dsh-sandbox-local 的限制链是按平台选的：
+//     PLATFORM_CHAINS = { linux: [bwrap, landlock], darwin: [seatbelt], win32: [acl] }
+// iOS 的 process.platform 是 "ios"，不在表里 —— 源码注释写的是
+// 「A platform with no chain fails closed at confine()」。
+//
+// 后果：只要沙箱模式不是 danger-full-access，bash 工具一调 confine()
+// 就抛 SANDBOX_UNAVAILABLE，agent 什么都干不了。
+//
+// 这里给 iOS 加一条**直通**分支：原样返回 argv，enforcement 如实报
+// "partial"（报 full 就是撒谎，会让上层和用户误以为有内核级边界）。
+//
+// 为什么改这个包而不是写一个替代的 sandbox 服务：
+//   替代服务要靠 cordis.patch.yml 按名字加载，一旦模块解析出问题，
+//   sandbox 服务就整个缺失 → bash 完全不可用。改这个包没有解析风险，
+//   插件加载失败最多损失「命令检查」，功能仍然正常。
+PATCHES.push({
+  name: 'iOS 沙箱放行（不 fail closed）',
+  file: '@deepseek-ai/dsh-sandbox-local/lib/index.js',
+  old: '\tasync confine(argv, policy, signal) {\n\t\tsignal?.throwIfAborted();',
+  new: `\tasync confine(argv, policy, signal) {
+\t\tsignal?.throwIfAborted();
+\t\t// dsh-iOS: iOS 没有内核级 runner（seatbelt 是 macOS 的，landlock 是
+\t\t// Linux 的，bwrap 要 Linux 用户命名空间），PLATFORM_CHAINS 里也没有 ios。
+\t\t// 原样放行，并如实报 partial —— 真正的限制在 JS 层：
+\t\t//   · dsh-fs-sandbox 管文件工具的写入（严格：实时 realpath + 包含检查）
+\t\t//   · @local/dsh-sandbox-ios 管 bash 命令的写入目标（尽力而为）
+\t\tif (process.platform === "ios") {
+\t\t\treturn {
+\t\t\t\targv,
+\t\t\t\tenforcement: "partial",
+\t\t\t\tdenialSignatures: [],
+\t\t\t\trunnerFailureRules: []
+\t\t\t};
+\t\t}`,
+  marker: 'dsh-iOS: iOS 没有内核级 runner',
+  check: 'esm',
+});
+
+// ---------------------------------------------------------------- 10. bash 命令软沙箱
+//
+// iOS 没有内核级沙箱（seatbelt 是 macOS 的，landlock 是 Linux 的，
+// bwrap 要 Linux 用户命名空间），dsh-sandbox-local 的 PLATFORM_CHAINS
+// 里也没有 ios，confine() 会 fail closed。
+//
+// 所以文件工具的写入由 dsh-fs-sandbox 做包含检查（那层是严格的：
+// 实时 realpath，防符号链接 TOCTOU），而 bash 那条路径只能在**命令
+// 提交处**做 JS 层检查 —— 因为 bash 工具是持久 PTY，confine() 只包住
+// shell 的启动 argv，管不了之后敲进去的命令。
+//
+// 检查器由 @local/dsh-sandbox-ios 注册到 globalThis。用 global 而不是
+// import：插件没装/没启用时这里自然取不到，退化成「不检查」而不是崩。
+PATCHES.push({
+  name: 'bash 命令软沙箱检查',
+  file: '@deepseek-ai/dsh-tool-bash-persistent/lib/index.js',
+  old: '\t\t\tif (owner === void 0) throw new ToolContextUnavailableError("bash requires an owning agent session");',
+  new: `\t\t\tif (owner === void 0) throw new ToolContextUnavailableError("bash requires an owning agent session");
+\t\t\t// dsh-iOS: JS 层软沙箱。iOS 没有内核级沙箱，只能在这里静态检查
+\t\t\t// 写入目标是否落在可写根之内（见 @local/dsh-sandbox-ios）。
+\t\t\t// 取不到检查器就放行 —— 插件没启用时不该让 bash 完全不能用。
+\t\t\tconst __iosDeny = globalThis.__DSH_IOS_SANDBOX__?.check?.(args.command);
+\t\t\tif (typeof __iosDeny === "string" && __iosDeny.length > 0) return __iosDeny;`,
+  marker: 'dsh-iOS: JS 层软沙箱',
+  check: 'esm',
+});
+
 // ---------------------------------------------------------------- 执行
 let ok = 0, skipped = 0, failed = 0;
 

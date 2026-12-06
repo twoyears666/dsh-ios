@@ -62,7 +62,7 @@ jobs:
           if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
             PKGVER="${GITHUB_REF_NAME#v}"     # 打 tag 时 tag 就是权威
           else
-            PKGVER="1.0.4"
+            PKGVER="1.0.5"
           fi
           echo "kernel=$KERNEL" >> "$GITHUB_OUTPUT"
           echo "pkgver=$PKGVER"  >> "$GITHUB_OUTPUT"
@@ -330,6 +330,28 @@ jobs:
 
       - name: 打 iOS 补丁
         run: node build/scripts/patch-ios.js build/work/npm/node_modules
+
+      - name: 装入本移植版插件
+        run: |
+          # @local/dsh-sandbox-ios：iOS 上的软沙箱提供者。
+          # 不放 npm —— 它依赖 dsh 内部 API，只对这份移植有意义。
+          NM=build/work/npm/node_modules
+          for pdir in build/plugins/*/; do
+            [ -d "$pdir" ] || continue
+            pname=$(basename "$pdir")
+            scope=$(node -p "require('./$pdir/package.json').name.split('/')[0]")
+            test -n "$scope" || { echo "❌ $pname 的 package.json 没有 name"; exit 1; }
+            dest="$NM/$scope/$pname"
+            mkdir -p "$dest"
+            cp -R "$pdir/." "$dest/"
+            rm -f "$dest"/*.test.js 2>/dev/null || true
+            echo "  + $scope/$pname"
+          done
+          test -f "$NM/@local/dsh-sandbox-ios/lib/index.js" \
+            || { echo "❌ @local/dsh-sandbox-ios 没装进去"; exit 1; }
+          test -f "$NM/@local/dsh-sandbox-ios/lib/check.js" \
+            || { echo "❌ check.js 缺失"; exit 1; }
+          echo "✅ 插件已装入"
 
       - name: 装入 PTY helper
         run: |
@@ -650,6 +672,7 @@ jobs:
                    usr/lib/dsh/tier.sh usr/lib/dsh/smoke.js usr/lib/dsh/fetch-shim.cjs \
                    Applications/DSH.app/entitlements.plist \
                    usr/lib/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js \
+                   usr/lib/dsh/node_modules/@local/dsh-sandbox-ios/lib/index.js \
                    etc/dsh/dsh.env \
                    Applications/DSH.app/DSH Applications/DSH.app/Info.plist; do
               if [ -e "$JB/$f" ]; then echo "  ✅ $f"; else echo "  ❌ $f"; exit 1; fi

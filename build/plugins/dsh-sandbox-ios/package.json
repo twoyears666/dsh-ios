@@ -1,0 +1,14 @@
+{
+  "name": "@local/dsh-sandbox-ios",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "iOS 上的 JS 层软沙箱：bash 命令的写入目标检查 + 让 workspace-write 不再 fail closed",
+  "main": "lib/index.js",
+  "exports": {
+    ".": "./lib/index.js"
+  },
+  "dsh": {
+    "client": false
+  }
+}

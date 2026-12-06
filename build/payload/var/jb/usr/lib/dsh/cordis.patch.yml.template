@@ -5,3 +5,17 @@
 
 - id: tool-browser
   name: "@deepseek-ai/dsh-tool-browser"
+
+# bash 命令软沙箱的检查器。
+#
+# iOS 没有内核级沙箱（seatbelt 是 macOS 的，landlock 是 Linux 的，
+# bwrap 要 Linux 用户命名空间），dsh-sandbox-local 的 PLATFORM_CHAINS
+# 里也没有 ios。所以那个包的 confine() 被 patch-ios.js 加了一条
+# iOS 直通分支（不 fail closed），而命令级检查由这个插件提供：
+# 它把检查器注册到 globalThis，供 dsh-tool-bash-persistent 的补丁调用。
+#
+# 这个插件是**可选**的：加载失败只损失检查，bash 仍然能用
+# （补丁那边取不到检查器就放行）。文件工具的写入由 dsh-fs-sandbox
+# 做包含检查，那层是严格的。
+- id: sandbox-ios
+  name: "@local/dsh-sandbox-ios"
