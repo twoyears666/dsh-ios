@@ -13,16 +13,16 @@
 在 Sileo / Zebra 里添加源：
 
 ```
-https://twoyears666.github.io/dsh-repo/
+https://twoyears666.github.io/twoyears-repo/
 ```
 
 源未签名，Sileo 会提示风险，需要选择信任。
 
-源在独立仓库 [dsh-repo](https://github.com/twoyears666/dsh-repo)，
+源在独立仓库 [twoyears-repo](https://github.com/twoyears666/twoyears-repo)，
 由 GitHub Pages 托管（标准 `dists/` 布局）。本仓库只负责出 deb，
 源仓库每天拉一次最新 deb 重新发布。
 
-这是个**总集源** —— 一个地址可以聚合多个项目的包。目前包含：
+这是 twoyears 的**总集源** —— 一个地址聚合多个项目的包。目前包含：
 
 | 包 | 说明 |
 |---|---|
@@ -43,11 +43,11 @@ bundle 内**的二进制，这个路径没法挪。两个包共享 `DSH.app` 目
 > 失败。用 Sileo 装（自动补依赖），或先装
 > `com.twoyears.node_*.deb`。
 
-**加新项目**：改 dsh-repo 的 `publish.yml` 里「取上游 deb」那步，
+**加新项目**：改 twoyears-repo 的 `publish.yml` 里「取上游 deb」那步，
 多拉一个源。要求那个项目的 deb < 100 MiB（Pages 的 git 限制）。
 
 索引生成脚本是 `build/scripts/make-apt-repo.py`（本仓库维护），
-dsh-repo 每次构建时从这里的 `main` 拉过去用 —— **单一来源**，不复制。
+twoyears-repo 每次构建时从这里的 `main` 拉过去用 —— **单一来源**，不复制。
 
 **方式二：直接下载 deb**
 
