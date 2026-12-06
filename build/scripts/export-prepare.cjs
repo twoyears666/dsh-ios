@@ -331,6 +331,8 @@ function rewriteSessionHeaderCwd(file) {
 
 let headerFixed = 0;
 let headerSeen = 0;
+/** sessionId → header.createdAt（用于按时间排 sessionIds） */
+const createdAtOf = new Map();
 (function walkSessionLogs(dir) {
   let entries;
   try {
@@ -344,6 +346,16 @@ let headerSeen = 0;
     if (!/^session\.v\d+\.jsonl(\.zstd)?$/.test(e.name)) continue;
     headerSeen++;
     if (rewriteSessionHeaderCwd(full)) headerFixed++;
+    // 顺手记下 createdAt，下面排 sessionIds 用
+    try {
+      const buf = fs.readFileSync(full);
+      if (buf.length >= 4 && buf.readUInt32LE(0) === 0xfd2fb528) {
+        const plain = zlib.zstdDecompressSync(buf);
+        const nl = plain.indexOf(10);
+        const h = JSON.parse(plain.subarray(0, nl).toString('utf8'));
+        if (h && typeof h.createdAt === 'number') createdAtOf.set(h.id, h.createdAt);
+      }
+    } catch {}
   }
 })(DST_SESSIONS);
 
@@ -365,6 +377,50 @@ for (const ws of Object.values(table)) {
   wsDirs++;
 }
 console.log(`工作区目录: 预建 ${wsDirs} 个`);
+
+// ---------------------------------------------------------------- 5.5 把会话登记进工作区
+//
+// ⚠ 光改目录名和 header.cwd 还不够，会话会显示「未分组」。
+//
+// dsh 判定一个会话属于哪个工作区，要同时满足两条：
+//   1. 该 sessionId 出现在 workspace.sessionIds 里
+//   2. header.cwd 正好等于 workspace.path
+//      （源码：candidateMatches = (id, path) =>
+//          this.sessionPaths.get(id) === path）
+//
+// 第 2 条我们已经修好了（header cwd 改写 + 路径映射）。
+// 但 Mac 上原来的 sessionIds 只登记了一部分（50 个会话只登记了 18 个），
+// 剩下的在 Mac 上本来就属于「未分组」。
+//
+// 用户要的是「对话都归到工作区」，所以这里按目录分组把每个会话
+// 都补登到对应工作区，不再依赖原来那份残缺的 sessionIds。
+// 顺序按 header.createdAt 从新到旧，和界面习惯一致。
+
+let attached = 0;
+for (const [key, items] of groups) {
+  // 找出 projectKey(path) == key 的那个工作区
+  let target = null;
+  for (const ws of Object.values(table)) {
+    const p = ws && (ws.path || ws.directory);
+    if (typeof p === 'string' && p.length > 0) {
+      try { if (projectKey(p) === key) { target = ws; break; } } catch {}
+    }
+  }
+  if (!target) continue;
+
+  if (!Array.isArray(target.sessionIds)) target.sessionIds = [];
+  const have = new Set(target.sessionIds);
+  const add = items
+    .map((it) => it.sessionId)
+    .filter((id) => !have.has(id));
+  if (add.length === 0) continue;
+
+  // 新的排前面（按 createdAt 降序），已登记的保持原顺序在后
+  add.sort((a, b) => (createdAtOf.get(b) ?? 0) - (createdAtOf.get(a) ?? 0));
+  target.sessionIds = [...add, ...target.sessionIds];
+  attached += add.length;
+}
+console.log(`会话归属: 补登 ${attached} 个会话到对应工作区`);
 
 // ---------------------------------------------------------------- 6. 复制 storages
 
