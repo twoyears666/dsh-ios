@@ -89,7 +89,7 @@ NODE_BIN=$(command -v node 2>/dev/null || true)
 
 # 目标工作区根：iPad 上的固定位置。路径改写、projectKey 重算
 # 都在这里做完，设备端只负责解压。
-TARGET_WSROOT="/var/mobile/Media/deepseek-harness/workspaces"
+TARGET_WSROOT="${DSH_TARGET_WSROOT:-/var/mobile/Media/deepseek-harness/workspaces}"
 
 if [ -f "$FILTER" ] && [ -n "${NODE_BIN:-}" ]; then
     "$NODE_BIN" "$FILTER" "$SRC" "$STAGE" "$TARGET_WSROOT" 2>&1 | sed 's/^/  /'

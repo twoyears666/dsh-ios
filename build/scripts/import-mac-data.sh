@@ -212,6 +212,53 @@ if [ -d "$TMP/workspaces" ]; then
 fi
 
 [ -f "$TMP/MANIFEST.txt" ] && mv "$TMP/MANIFEST.txt" "$DATA/.import-manifest.txt" 2>/dev/null
+
+# ---------------------------------------------------------------- 路径规范化
+#
+# ⚠ 这一步不做，会话会全部显示「未分组」。
+#
+# dsh 判定会话属于哪个工作区，比较的是：
+#     realpath(header.cwd)  ===  workspace.path
+# （源码 dsh-workspace：candidateMatches 用 sessionPaths.get(id)，
+#   而 sessionPaths 存的是 realpathNormalize(header.cwd)；
+#   工作区创建时也是 realpathNormalize(path) 后才存）
+#
+# iOS 上 /var 是指向 /private/var 的符号链接，所以：
+#     /var/mobile/Media/...  →  /private/var/mobile/Media/...
+#
+# Mac 上导出的路径是 /var/mobile/...（没有 /private 前缀），
+# 而设备上 dsh 自己建的工作区存的是 /private/var/mobile/...，
+# 两个字符串不相等 → 会话被过滤掉 → 未分组。
+#
+# 所以这里用 pwd -P 让系统自己解析出真实路径，再替换。
+# 不能硬编码 /private/var —— 换台设备/换个越狱环境可能不一样。
+#
+# 注意：**只改 workspace.json，不改会话 header 里的 cwd**。
+# 会话目录名是按 header.cwd 的 projectKey 算的，header 改了目录名就对不上；
+# 而 workspace 匹配那边本来就会对 header.cwd 做 realpath，所以不用改。
+
+if [ -d "$WS" ] && [ -f "$DATA/storages/workspace.json" ]; then
+    WSREAL=$(cd "$WS" 2>/dev/null && pwd -P)
+    if [ -n "${WSREAL:-}" ] && [ "$WSREAL" != "$WS" ]; then
+        echo
+        echo "路径规范化（符号链接）…"
+        echo "  $WS"
+        echo "  → $WSREAL"
+        # 用 | 作分隔符避开路径里的 /；先写临时文件再替换，避免写坏
+        if sed "s|$WS|$WSREAL|g" "$DATA/storages/workspace.json" \
+                > "$DATA/storages/workspace.json.tmp" 2>/dev/null \
+           && [ -s "$DATA/storages/workspace.json.tmp" ]; then
+            mv "$DATA/storages/workspace.json.tmp" "$DATA/storages/workspace.json"
+            echo "  ✅ workspace.json 已改写成真实路径"
+        else
+            rm -f "$DATA/storages/workspace.json.tmp" 2>/dev/null
+            echo "  ⚠ 改写失败，会话可能显示「未分组」"
+        fi
+    else
+        echo
+        echo "路径规范化：$WS 本身就是真实路径，无需改动"
+    fi
+fi
 rm -rf "$TMP" 2>/dev/null
 echo "✅ 解压完成"
 echo
