@@ -1,0 +1,133 @@
+#!/bin/sh
+# dsh-import-scan —— 检测其他 dsh-ios 移植版的数据，供 App 弹窗询问是否迁移。
+#
+# ## 为什么需要
+#
+# 设备上可能同时装过另一个 dsh-ios 移植版（yitenchen 的 dev.airdevs.dsh），
+# 它的 DSH_HOME 在 /var/jb/var/mobile/.dsh，而本版在
+# /var/mobile/Media/deepseek-harness/data。用户切过来后旧会话全看不见，
+# 但数据其实还在。
+#
+# ## 输出协议（给 App 解析）
+#
+# 第一行固定是状态，后续是细节：
+#
+#   FOUND <会话数> <源路径>      有可迁移数据
+#   EMPTY                        没有找到其他版本的数据
+#   SKIP <原因>                  本版已有会话，不需要迁移
+#
+# App 只读第一行做判断，其余行写日志。
+#
+# ## 为什么检查「本版是否已有会话」
+#
+# 如果用户已经在本版产生过会话，再迁移会造成两批数据混在一起，
+# 且 projectKey 可能撞车。这种情况直接 SKIP，让用户自己决定
+# （手动跑 import-sessions.cjs --force）。
+#
+# 用法：
+#   dsh-import-scan              # 自动探测
+#   dsh-import-scan --migrate    # 执行迁移（调 import-sessions.cjs）
+
+set -u
+
+JB=/var/jb
+D="${DSH_LIB:-$JB/usr/lib/dsh}"
+DST_HOME="${DSH_HOME:-/var/mobile/Media/deepseek-harness/data}"
+DST_SESSIONS="$DST_HOME/sessions"
+
+# 其他移植版可能的 DSH_HOME（按可能性排序）
+CANDIDATES="
+$JB/var/mobile/.dsh
+/var/mobile/.dsh
+$JB/root/.dsh
+/root/.dsh
+"
+
+# ---------------------------------------------------------------- 数会话
+
+# 统计一个 sessions 目录下有多少个会话目录（每个会话一个目录，
+# 里面是 session.vN.jsonl[.zstd]）。
+count_sessions() {
+    _root="$1"
+    [ -d "$_root" ] || { echo 0; return; }
+    # 结构：sessions/<projectKey>/<sessionId>/session.vN.*
+    # 数第三层的目录数
+    find "$_root" -mindepth 2 -maxdepth 2 -type d 2>/dev/null | wc -l | tr -d ' '
+}
+
+# ---------------------------------------------------------------- 扫描
+
+scan() {
+    # 本版已有会话就不再自动迁移
+    MINE=$(count_sessions "$DST_SESSIONS")
+    if [ "${MINE:-0}" -gt 0 ]; then
+        echo "SKIP 本版已有 $MINE 个会话，不自动迁移"
+        return 0
+    fi
+
+    for c in $CANDIDATES; do
+        [ -d "$c/sessions" ] || continue
+        # 排除本版自己（万一 DST_HOME 恰好等于某个候选）
+        [ "$c" = "$DST_HOME" ] && continue
+        N=$(count_sessions "$c/sessions")
+        if [ "${N:-0}" -gt 0 ]; then
+            echo "FOUND $N $c"
+            # 附上源版本的包信息，方便用户确认
+            if [ -f "$JB/Library/dpkg/info/dev.airdevs.dsh.list" ] || \
+               dpkg -l 2>/dev/null | grep -q '^ii.*dev\.airdevs\.dsh'; then
+                echo "SOURCE_PKG dev.airdevs.dsh"
+            fi
+            return 0
+        fi
+    done
+
+    echo "EMPTY"
+}
+
+# ---------------------------------------------------------------- 迁移
+
+migrate() {
+    SRC="$1"
+    if [ -z "${SRC:-}" ]; then
+        echo "错误：没有指定源路径" >&2
+        return 1
+    fi
+    if [ ! -f "$D/import-sessions.cjs" ]; then
+        echo "错误：找不到 $D/import-sessions.cjs" >&2
+        return 1
+    fi
+    NODE="${DSH_NODE:-$D/bin/node}"
+    if [ ! -x "$NODE" ]; then
+        NODE=$(command -v node 2>/dev/null || true)
+    fi
+    if [ -z "${NODE:-}" ] || [ ! -x "$NODE" ]; then
+        echo "错误：找不到 node" >&2
+        return 1
+    fi
+
+    # 迁移会写目标目录，确保父目录存在且属主正确
+    mkdir -p "$DST_SESSIONS" 2>/dev/null || true
+    chown -R 501:501 "$DST_HOME" 2>/dev/null || true
+
+    "$NODE" "$D/import-sessions.cjs" "$SRC" "$DST_HOME" 2>&1
+    RC=$?
+
+    if [ "$RC" = "0" ]; then
+        # 迁移完把属主修一遍 —— 脚本可能以 root 跑（App 里是 mobile，
+        # 但用户也可能从 root shell 调）
+        chown -R 501:501 "$DST_HOME" 2>/dev/null || true
+    fi
+    return "$RC"
+}
+
+# ---------------------------------------------------------------- 入口
+
+case "${1:-}" in
+    --migrate)
+        shift
+        migrate "${1:-}"
+        ;;
+    *)
+        scan
+        ;;
+esac

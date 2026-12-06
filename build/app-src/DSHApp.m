@@ -178,6 +178,11 @@ static NSInteger DSHProbeStatus(void) {
 - (NSString *)detectedShell;
 - (NSString *)detectedPs;
 - (NSString *)systemLanguage;
+/// 检测其他 dsh-ios 移植版的数据，有就弹窗询问迁移。
+- (void)checkOtherDshData;
+- (void)askMigrateFrom:(NSString *)srcPath count:(NSString *)count;
+- (void)runMigrationFrom:(NSString *)srcPath;
+- (void)restartKernelAfterImport;
 /// 是否已有一次探测在路上。异步化之后必须防重入：
 /// 探测最坏 1.2 秒，而 poll 每 1.5 秒递归一次，两者会重叠 ——
 /// 重叠会导致 tries 重复自增、探测风暴，日志也会乱。
@@ -252,6 +257,11 @@ static NSInteger DSHProbeStatus(void) {
     // 删掉通知版，只留 scene 版。
 
     [self startKernel];
+
+    // 检测其他移植版的数据（后台跑，不阻塞启动）。
+    // 延后 2 秒：让内核先起来，避免和启动抢 IO。
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{ [self checkOtherDshData]; });
 }
 
 #pragma mark 起内核
@@ -261,6 +271,120 @@ static NSInteger DSHProbeStatus(void) {
     NSString *v = [NSString stringWithContentsOfFile:p encoding:NSUTF8StringEncoding error:NULL];
     v = [v stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     return v.length > 0 ? v : nil;
+}
+
+/// 检测其他 dsh-ios 移植版的数据，有就弹窗问是否迁移。
+///
+/// 背景：设备上可能装过另一个移植版（yitenchen 的 dev.airdevs.dsh），
+/// 它的 DSH_HOME 在 /var/jb/var/mobile/.dsh，本版在
+/// /var/mobile/Media/deepseek-harness/data。用户切过来后旧会话全看不见。
+///
+/// 设计要点：
+///   · **不能拖慢启动** —— 检测放后台队列，弹窗才回主线程
+///   · 本版已有会话时脚本会返回 SKIP，不打扰用户
+///   · 迁移本身也放后台，避免卡 UI（可能几千个文件）
+///   · 失败只记日志，不阻断启动
+- (void)checkOtherDshData {
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        NSString *script = [kInstall stringByAppendingPathComponent:@"dsh-import-scan"];
+        if (![[NSFileManager defaultManager] isExecutableFileAtPath:script]) {
+            DSHLog(@"[import] 没有 dsh-import-scan，跳过检测");
+            return;
+        }
+        NSString *out = [DSHShell run:script args:nil timeout:8];
+        NSString *first = out.length > 0
+            ? [[out componentsSeparatedByCharactersInSet:
+                [NSCharacterSet newlineCharacterSet]] firstObject]
+            : @"";
+        DSHLog(@"[import] 检测结果: %@", first);
+
+        if (![first hasPrefix:@"FOUND "]) {
+            // EMPTY / SKIP 都不打扰用户
+            return;
+        }
+        // 解析 "FOUND <数量> <源路径>"
+        NSArray<NSString *> *parts = [first componentsSeparatedByString:@" "];
+        if (parts.count < 3) return;
+        NSString *count = parts[1];
+        NSString *srcPath = [[parts subarrayWithRange:NSMakeRange(2, parts.count - 2)]
+                             componentsJoinedByString:@" "];
+
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self askMigrateFrom:srcPath count:count];
+        });
+    });
+}
+
+/// 弹窗询问是否迁移。
+- (void)askMigrateFrom:(NSString *)srcPath count:(NSString *)count {
+    // 已经有别的弹窗在显示时不要叠加
+    if (self.presentedViewController != nil) {
+        DSHLog(@"[import] 已有 modal，跳过迁移提示");
+        return;
+    }
+    NSString *msg = [NSString stringWithFormat:
+        @"在\n%@\n发现另一个 DeepSeek Harness 版本的 %@ 个会话。\n\n"
+         "迁移后这些会话会出现在当前版本的列表里。\n"
+         "源数据不会被修改，可以放心尝试。", srcPath, count];
+
+    UIAlertController *a = [UIAlertController
+        alertControllerWithTitle:@"检测到其他版本的数据"
+                         message:msg
+                  preferredStyle:UIAlertControllerStyleAlert];
+
+    [a addAction:[UIAlertAction actionWithTitle:@"暂不迁移"
+                                          style:UIAlertActionStyleCancel
+                                        handler:^(UIAlertAction *x) {
+        DSHLog(@"[import] 用户选择不迁移");
+    }]];
+
+    [a addAction:[UIAlertAction actionWithTitle:@"迁移"
+                                          style:UIAlertActionStyleDefault
+                                        handler:^(UIAlertAction *x) {
+        [self runMigrationFrom:srcPath];
+    }]];
+
+    [self presentViewController:a animated:YES completion:nil];
+}
+
+/// 执行迁移（后台跑，完成后回主线程报告）。
+- (void)runMigrationFrom:(NSString *)srcPath {
+    DSHLog(@"[import] 开始迁移: %@", srcPath);
+    self.status.text = @"正在迁移会话数据…";
+    [self.spinner startAnimating];
+
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSString *script = [kInstall stringByAppendingPathComponent:@"dsh-import-scan"];
+        NSString *out = [DSHShell run:script
+                                 args:@[@"--migrate", srcPath]
+                              timeout:180];
+        DSHLog(@"[import] 迁移输出:\n%@", out);
+
+        // 从输出里找汇总行判断成败
+        BOOL ok = [out containsString:@"完成。"] || [out containsString:@"汇总"];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self.spinner stopAnimating];
+            self.status.text = ok ? @"迁移完成，正在重启内核…"
+                                  : @"迁移失败，详见日志";
+            if (ok) {
+                // 会话数据变了，必须重启内核才会重新扫描目录
+                [self restartKernelAfterImport];
+            }
+        });
+    });
+}
+
+/// 迁移后重启内核，让会话列表重新加载。
+- (void)restartKernelAfterImport {
+    self.presented = NO;
+    self.tries = 0;
+    self.retriedKernel = NO;
+    self.starting = NO;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        [DSHProc killAllKernelsWait:3];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{ [self startKernel]; });
+    });
 }
 
 - (void)startKernel {

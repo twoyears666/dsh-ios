@@ -154,6 +154,15 @@ fi
 install -m 644 "$HERE/shims/ios-image-shim.mjs" "$JB/usr/lib/dsh/ios-image-shim.mjs"
 log "  已装 ios-image-shim.mjs（纯 JS 图片层）"
 
+# 3.4c 会话导入（从其他 dsh-ios 移植版迁移数据）
+#
+# 两个移植版的 DSH_HOME 不同（本版 Media 下，yitenchen 版 /var/jb 下），
+# 但内部结构一致，唯一差异是压缩格式（他强制明文，本版默认 zstd）。
+# 见 import-sessions.cjs 顶部注释。
+install -m 755 "$HERE/scripts/import-sessions.cjs" "$JB/usr/lib/dsh/import-sessions.cjs"
+install -m 755 "$HERE/payload/var/jb/usr/lib/dsh/dsh-import-scan" "$JB/usr/lib/dsh/dsh-import-scan"
+log "  已装 import-sessions.cjs + dsh-import-scan（会话迁移）"
+
 # 3.4 入口 wrapper
 cat > "$JB/usr/bin/dsh" <<'WRAPPER'
 #!/bin/sh
