@@ -90,10 +90,20 @@ const DROP_EXT_DEV = new Set(['.ts', '.tsx', '.cts', '.mts', '.map']);
 const DROP_NAMES = new Set(['.DS_Store', 'Thumbs.db']);
 const DROP_EXT_BIN = new Set(['.dylib', '.so', '.dll', '.a', '.lib', '.o', '.node']);
 
-function isDevFile(name) {
-  if (DROP_EXT_DEV.has(path.extname(name).toLowerCase())) return true;
-  const lower = name.toLowerCase();
+function isDevFile(rel) {
+  if (DROP_EXT_DEV.has(path.extname(rel).toLowerCase())) return true;
+  const lower = path.basename(rel).toLowerCase();
   if (lower.endsWith('.d.ts') || lower.endsWith('.d.cts') || lower.endsWith('.d.mts')) return true;
+
+  // ⚠ skills/ 和 assets/ 下的 .md 是**运行时数据**，不是文档。
+  //
+  // 内置 skill 就是一堆 Markdown：dsh-skill-office/assets/office-*/SKILL.md
+  // 是技能本体，dsh-agent-preset/skills/dsh-doc/references/*.md 是它的
+  // 参考资料。原来这里一刀切删掉所有 .md，导致内置 skill 从来没被打进
+  // 包里 —— 设备上当然「老是缺失」，因为它压根没进去过。
+  const relPosix = String(rel).split(path.sep).join('/');
+  if (/(^|\/)(skills|assets)\//.test(relPosix)) return false;
+
   if (lower === 'readme.md' || lower.startsWith('changelog') || lower.endsWith('.md')) return true;
   return false;
 }
@@ -168,7 +178,7 @@ function walk(node, rel) {
     return;
   }
 
-  if (!KEEP_DEV && isDevFile(base)) {
+  if (!KEEP_DEV && isDevFile(rel)) {
     stats.skippedDev++; stats.skippedDevBytes += node.size || 0;
     return;
   }

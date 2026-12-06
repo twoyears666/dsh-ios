@@ -42,10 +42,27 @@ mkdir -p "$ROOT/workspaces" \
          "$ROOT/logs"
 
 # 注入 iOS 环境说明（dsh 会作为 user-global 指令自动加载）
-# AGENTS.md 随包安装在 data/ 下；若被用户删了，从模板恢复
-if [ ! -f "$ROOT/data/AGENTS.md" ] && [ -f "$D/AGENTS.md.template" ]; then
-    cp "$D/AGENTS.md.template" "$ROOT/data/AGENTS.md"
-    echo "  已恢复 AGENTS.md（iOS 环境说明）"
+#
+# ⚠ 这里**每次都覆盖**，不是「缺失才恢复」。
+#
+# 原因：AGENTS.md 是随包分发的自动生成文档，内容必须和当前版本一致。
+# 原来用 `[ ! -f ... ]` 判断，导致：
+#   · 包里的模板更新了，但设备上那份是旧的，永远不刷新
+#   · 实测模板 205 行、设备上 125 行，差了好几个版本的环境说明
+#     （apt 可用性、Python 是否选装、沙箱状态、导出工具…）
+#
+# 代价：用户对这个文件的修改会在升级时被覆盖。文件头已经写明它是
+# 自动生成的 —— 想加自己的规则应该放到工作区里的 AGENTS.md。
+if [ -f "$D/AGENTS.md.template" ]; then
+    cp "$D/AGENTS.md.template" "$ROOT/data/AGENTS.md" 2>/dev/null \
+        && echo "  已同步 AGENTS.md（iOS 环境说明）"
+fi
+
+# 插件补丁配置：只在缺失时恢复（用户可能加过自己的插件条目，
+# 覆盖会丢；而这个文件的默认内容只是「默认不注册 browser 工具」）
+if [ ! -f "$ROOT/data/cordis.patch.yml" ] && [ -f "$D/cordis.patch.yml.template" ]; then
+    cp "$D/cordis.patch.yml.template" "$ROOT/data/cordis.patch.yml" 2>/dev/null \
+        && echo "  已恢复 cordis.patch.yml（插件补丁）"
 fi
 
 # ---------------------------------------------------------------- 2. 数据迁移

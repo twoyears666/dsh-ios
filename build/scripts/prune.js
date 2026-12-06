@@ -143,9 +143,18 @@ const DEV_EXT = new Set(['.map', '.d.ts', '.d.cts', '.d.mts']);
     }
     if (!e.isFile()) continue;
     const lower = e.name.toLowerCase();
+    // ⚠ skills/ 和 assets/ 下的 .md 是**运行时数据**，不是文档。
+    //
+    // 内置 skill 就是一堆 Markdown：dsh-skill-office/assets/office-*/SKILL.md
+    // 是技能本体，dsh-agent-preset/skills/dsh-doc/references/*.md 是它的
+    // 参考资料。原来这里一刀切删掉所有 .md，导致内置 skill 从来没被打进
+    // 包里 —— 设备上当然「老是缺失」，因为它压根没进去过。
+    const relPosix = path.relative(NM, full).split(path.sep).join('/');
+    const inSkillContent = /(^|\/)(skills|assets)\//.test(relPosix);
     const isDev = DEV_EXT.has(path.extname(lower))
       || lower.endsWith('.d.ts') || lower.endsWith('.d.cts') || lower.endsWith('.d.mts')
-      || lower.endsWith('.md') || lower.startsWith('readme') || lower.startsWith('changelog');
+      || (!inSkillContent && (lower.endsWith('.md')
+          || lower.startsWith('readme') || lower.startsWith('changelog')));
     if (isDev) {
       let sz = 0;
       try { sz = fs.statSync(full).size; } catch {}

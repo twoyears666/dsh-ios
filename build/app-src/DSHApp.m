@@ -305,6 +305,8 @@ static NSInteger DSHProbeStatus(void) {
 - (NSString *)detectedShell;
 - (NSString *)detectedPs;
 - (NSString *)systemLanguage;
+/// 把随包分发、但被删掉的文档（AGENTS.md / cordis.patch.yml）补回去。
+- (void)restoreShippedFiles;
 /// 是否已有一次探测在路上。异步化之后必须防重入：
 /// 探测最坏 1.2 秒，而 poll 每 1.5 秒递归一次，两者会重叠 ——
 /// 重叠会导致 tries 重复自增、探测风暴，日志也会乱。
@@ -388,6 +390,63 @@ static NSInteger DSHProbeStatus(void) {
     NSString *v = [NSString stringWithContentsOfFile:p encoding:NSUTF8StringEncoding error:NULL];
     v = [v stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     return v.length > 0 ? v : nil;
+}
+
+/// 把随包分发、但可能被删掉的文档补回去。
+///
+/// ## 为什么需要
+///
+/// `data/AGENTS.md` 是 agent 的行为准则 —— 里面写着这台设备的真实情况：
+/// apt 可用、Python 是选装、沙箱是关的、内核怎么重启、导出工具怎么用。
+/// 没有它，agent 会按通用假设行动，在这台设备上很容易踩坑。
+///
+/// 而它会被删掉：用户清理 `data/`、agent 自己 `rm`、导入数据时被覆盖。
+/// 用户反馈「老是缺失」，所以每次起内核前检查一次。
+///
+/// ## 只补缺失，不覆盖
+///
+/// 已经有内容就不动 —— 升级时同步新版本是 postinst 的事（它每次都覆盖）。
+/// 这里只兜底「文件没了」这种情况。
+///
+/// `cordis.patch.yml` 同理：它是插件配置，用户可能加过自己的条目，
+/// 所以只有文件不存在时才补。
+- (void)restoreShippedFiles {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *dataDir = [kDataRoot stringByAppendingPathComponent:@"data"];
+
+    // @[ 模板文件名, 目标文件名 ]
+    NSArray<NSArray<NSString *> *> *pairs = @[
+        @[ @"AGENTS.md.template",        @"AGENTS.md" ],
+        @[ @"cordis.patch.yml.template", @"cordis.patch.yml" ],
+    ];
+
+    for (NSArray<NSString *> *pair in pairs) {
+        NSString *tpl  = [kInstall stringByAppendingPathComponent:pair[0]];
+        NSString *dest = [dataDir stringByAppendingPathComponent:pair[1]];
+
+        if (![fm fileExistsAtPath:tpl]) {
+            DSHLog(@"[自愈] 没有模板 %@，跳过", pair[0]);
+            continue;
+        }
+
+        // 已存在且非空 → 不动
+        NSDictionary *attr = [fm attributesOfItemAtPath:dest error:NULL];
+        if (attr != nil && [attr fileSize] > 0) continue;
+
+        [fm createDirectoryAtPath:dataDir
+       withIntermediateDirectories:YES
+                        attributes:nil
+                             error:NULL];
+        [fm removeItemAtPath:dest error:NULL];
+
+        NSError *err = nil;
+        if ([fm copyItemAtPath:tpl toPath:dest error:&err]) {
+            DSHLog(@"[自愈] 已恢复 %@", pair[1]);
+        } else {
+            DSHLog(@"[自愈] 恢复 %@ 失败: %@", pair[1],
+                   err.localizedDescription ?: @"?");
+        }
+    }
 }
 
 - (void)startKernel {
@@ -485,6 +544,10 @@ static NSInteger DSHProbeStatus(void) {
                                           error:NULL];
             }
         }
+
+        // 自愈：随包分发、但被删掉的文档补回去。
+        // 放在 spawn 之前 —— 内核启动时就要读 AGENTS.md。
+        [self restoreShippedFiles];
 
         NSString *logPath = [kDataRoot stringByAppendingPathComponent:@"logs/app-spawn.log"];
         pid_t pid = 0;
