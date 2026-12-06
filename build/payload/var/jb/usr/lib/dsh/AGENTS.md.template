@@ -25,13 +25,51 @@
 - `git`
 - `rg`（ripgrep）
 - 标准 POSIX 工具（`ls`、`grep`、`sed`、`awk`、`find`、`tar`、`gzip`、`xz` 等）
-- `python3`（3.9，**不是** 3.12；numpy/pandas/lxml **未安装**）
 - `node`（24.19.0，在 `/var/jb/usr/lib/dsh/bin/node`）
+- **`apt`**（2.9.4，Procursus 提供，rootless 下在 `/var/jb/usr/bin/apt`）
+- `dpkg`、`Sileo`（图形包管理器）
+
+### Python 是**选装**，不要假设存在
+
+`python3` 不是本包依赖，设备上**可能没有**。Procursus 源的 `python3`
+是 `Priority: optional` 的元包（3.9.9），需要用户自己装。
+
+```sh
+command -v python3 || echo "没有 python3"
+```
+
+如果确实需要（例如跑 Python 脚本），**先问用户**再装：
+
+```sh
+apt update && apt install -y python3
+```
+
+装了也只有标准库 —— `numpy` / `pandas` / `lxml` / `Pillow` 都要另外装，
+而且它们在 iOS 上没有预编译轮子，需要现场编译（很慢，可能失败）。
+**优先用 Node 或 shell 完成任务**，不要把 Python 当默认工具。
+
+### 装包的正确方式
+
+iOS 用 `apt`（不是 `systemctl`，也没有 systemd）：
+
+```sh
+apt update                 # 刷新索引
+apt install -y <pkg>       # 安装（依赖会自动补齐）
+apt list --installed       # 看已装
+```
+
+也可以用 `dpkg -i xxx.deb` 装本地包，但**不会自动补依赖** ——
+缺依赖会留下「半配置」状态，让 Sileo 打不开。能用 apt 就用 apt。
+
+### 不要用 apt 升级系统包
+
+`apt upgrade` / `apt full-upgrade` 在越狱环境可能替换掉
+bootstrap 的关键组件，导致设备起不来。只装**具体需要的包**。
 
 以下命令**不存在**，不要使用：
 
 - `osascript`、`open`（macOS 专属）
-- `systemctl`、`apt`（Linux 专属；iOS 用 `dpkg` / Sileo）
+- `systemctl`、`systemd`、`journalctl`（iOS 没有 systemd）
 - `xcodebuild`、`xcrun`、`codesign`（无 Xcode）
 - `sips`、`plutil`（macOS 专属，虽然有时 Procursus 有）
 - `docker`、`kubectl`
