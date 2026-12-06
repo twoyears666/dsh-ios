@@ -146,6 +146,133 @@ static NSInteger DSHProbeStatus(void) {
     return status;
 }
 
+#pragma mark - 键盘避让容器
+
+/// 把 Gecko 的视图控制器包一层，让页面能跟着键盘收缩。
+///
+/// ## 为什么需要
+///
+/// Gecko 的 engineView 是自己铺满整个视图控制器的，iOS **不会**给它做
+/// 键盘避让 —— WKWebView 有系统级处理（自动把聚焦的输入框滚进可视区），
+/// Gecko 没有。所以键盘一弹出来就把页面底部的输入框整个盖住，
+/// 用户看不见自己在打什么。
+///
+/// ## 做法
+///
+/// 把 Gecko 的 VC 作为**子控制器**塞进这个容器，键盘出现时把子视图
+/// 高度裁掉被遮挡的部分。页面 viewport 变矮，`position: fixed; bottom: 0`
+/// 的输入框自然被顶上来 —— 不需要改前端任何东西。
+///
+/// ## 踩过的坑（别改回去）
+///
+/// · **不能用 `additionalSafeAreaInsets`**：Gecko 的视图不一定读 safe area，
+///   设了也不动。
+/// · **不能改容器自己的 frame**：它由 presentation controller 管，
+///   下一次 layout 就被改回全屏。
+/// · **键盘高度不能用 bounds 高度算**：iPad 上键盘可能是浮动/分屏的，
+///   必须用 `UIKeyboardFrameEndUserInfoKey` 转成本视图坐标系再求交集。
+/// · **必须处理“键盘在屏幕外”的那一帧**：收起动画的最后一帧
+///   `frameEnd` 仍在屏幕下方，直接用会算出一个负的或错误的 inset。
+@interface DSHKeyboardContainerVC : UIViewController
+/// 被包裹的 Gecko 视图控制器。
+@property (nonatomic, strong) UIViewController *content;
+@end
+
+@implementation DSHKeyboardContainerVC {
+    /// 键盘遮挡的高度（0 表示没有键盘）。只在子视图布局时用。
+    CGFloat _keyboardInset;
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = [UIColor blackColor];
+
+    if (self.content != nil) {
+        [self addChildViewController:self.content];
+        UIView *cv = self.content.view;
+        // 我们用**直接设 frame** 的方式控制高度（不是约束）。
+        // 如果 Gecko 内部把自己的 root view 的
+        // translatesAutoresizingMaskIntoConstraints 关掉了，
+        // 设 frame 会被 Auto Layout 忽略甚至报冲突，所以强制打开。
+        cv.translatesAutoresizingMaskIntoConstraints = YES;
+        // 不设 autoresizingMask —— 高度由我们自己在 layout 里算，
+        // 两者同时生效会互相打架。
+        cv.autoresizingMask = UIViewAutoresizingNone;
+        cv.frame = self.view.bounds;
+        [self.view addSubview:cv];
+        [self.content didMoveToParentViewController:self];
+    }
+
+    NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+    [nc addObserver:self
+           selector:@selector(keyboardWillChangeFrame:)
+               name:UIKeyboardWillChangeFrameNotification
+             object:nil];
+    [nc addObserver:self
+           selector:@selector(keyboardWillHide:)
+               name:UIKeyboardWillHideNotification
+             object:nil];
+}
+
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+}
+
+/// 按当前 _keyboardInset 摆放子视图。旋转后也要重算，所以放在 layout 里。
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    [self applyContentFrame];
+}
+
+- (void)applyContentFrame {
+    if (self.content == nil) return;
+    CGRect b = self.view.bounds;
+    CGFloat h = b.size.height - _keyboardInset;
+    if (h < 0) h = 0;
+    self.content.view.frame = CGRectMake(0, 0, b.size.width, h);
+}
+
+/// 键盘出现 / 尺寸变化。
+- (void)keyboardWillChangeFrame:(NSNotification *)note {
+    NSDictionary *info = note.userInfo;
+    CGRect endInScreen = [info[UIKeyboardFrameEndUserInfoKey] CGRectValue];
+
+    // 转成本视图坐标系。转完可能是负的（键盘在下方屏幕外）。
+    CGRect endLocal = [self.view convertRect:endInScreen fromView:nil];
+
+    CGFloat viewBottom = CGRectGetMaxY(self.view.bounds);
+    CGFloat overlap = viewBottom - CGRectGetMinY(endLocal);
+    // 键盘整体在视图下方 → 没有遮挡（收起动画的最后一帧就是这种）
+    if (CGRectGetMinY(endLocal) >= viewBottom) overlap = 0;
+    if (overlap < 0) overlap = 0;
+    if (overlap > self.view.bounds.size.height) overlap = self.view.bounds.size.height;
+
+    _keyboardInset = overlap;
+    [self animateLayoutWithInfo:info];
+}
+
+/// 键盘收起。
+- (void)keyboardWillHide:(NSNotification *)note {
+    _keyboardInset = 0;
+    [self animateLayoutWithInfo:note.userInfo];
+}
+
+/// 用系统给的时长和曲线做动画，视觉上和键盘同步。
+- (void)animateLayoutWithInfo:(NSDictionary *)info {
+    NSTimeInterval dur = [info[UIKeyboardAnimationDurationUserInfoKey] doubleValue];
+    if (dur <= 0) dur = 0.25;
+    NSInteger curve = [info[UIKeyboardAnimationCurveUserInfoKey] integerValue];
+
+    [UIView animateWithDuration:dur
+                          delay:0
+                        options:(UIViewAnimationOptions)(curve << 16)
+                     animations:^{
+        [self applyContentFrame];
+    } completion:nil];
+}
+
+@end
+
 #pragma mark - Root VC：一个 status label + 起内核 + 交给 Gecko 渲染
 
 @interface DSHRootVC : UIViewController
@@ -889,20 +1016,25 @@ static NSInteger DSHProbeStatus(void) {
     // 直接再 present 会失败（"Attempt to present ... which is already
     // presenting"），于是新视图根本不出现 —— 表现为「界面还是旧的/白的」。
     // 所以先把旧的 dismiss 掉。
+    // 包一层键盘避让容器：Gecko 自己不做键盘避让，键盘会盖住输入框。
+    // 容器的子视图高度会跟着键盘收缩，页面 viewport 变矮，
+    // 底部的输入框就被顶上来了。见 DSHKeyboardContainerVC 的注释。
+    DSHKeyboardContainerVC *box = [[DSHKeyboardContainerVC alloc] init];
+    box.content = vc;
+    box.modalPresentationStyle = UIModalPresentationFullScreen;
+
     UIViewController *existing = self.presentedViewController;
     if (existing != nil) {
         DSHLog(@"先关闭旧的 Gecko 视图再重建");
         [existing dismissViewControllerAnimated:NO completion:^{
-            vc.modalPresentationStyle = UIModalPresentationFullScreen;
-            [self presentViewController:vc animated:NO completion:^{
+            [self presentViewController:box animated:NO completion:^{
                 [self.spinner stopAnimating];
             }];
         }];
         return YES;
     }
 
-    vc.modalPresentationStyle = UIModalPresentationFullScreen;
-    [self presentViewController:vc animated:NO completion:^{
+    [self presentViewController:box animated:NO completion:^{
         [self.spinner stopAnimating];
     }];
     return YES;
