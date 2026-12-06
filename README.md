@@ -13,10 +13,14 @@
 在 Sileo / Zebra 里添加源：
 
 ```
-https://github.com/twoyears666/dsh-ios/releases/download/repo/
+https://twoyears666.github.io/dsh-repo/
 ```
 
 源未签名，Sileo 会提示风险，需要选择信任。
+
+源在独立仓库 [dsh-repo](https://github.com/twoyears666/dsh-repo)，
+由 GitHub Pages 托管（标准 `dists/` 布局）。本仓库只负责出 deb，
+源仓库每天拉一次最新 deb 重新发布。
 
 这是个**总集源** —— 一个地址可以聚合多个项目的包。目前包含：
 
@@ -39,30 +43,25 @@ bundle 内**的二进制，这个路径没法挪。两个包共享 `DSH.app` 目
 > 失败。用 Sileo 装（自动补依赖），或先装
 > `com.twoyears.node_*.deb`。
 
-**加新项目**：改 `.github/workflows/publish-repo.yml` 里的 `REPO_SOURCES`，
-一行一个源根 URL（要求扁平结构：`Release` + `Packages[.gz]` 在根下）。
-然后跑 `Publish apt repo` 工作流（或让那个项目发版后触发
-`repository_dispatch` 的 `refresh-repo`）。
+**加新项目**：改 dsh-repo 的 `publish.yml` 里「取上游 deb」那步，
+多拉一个源。要求那个项目的 deb < 100 MiB（Pages 的 git 限制）。
 
-聚合逻辑在 `build/scripts/publish-repo.sh`（`build.yml` 和
-`publish-repo.yml` 共用同一份），索引生成在
-`build/scripts/make-apt-repo.py`。
+索引生成脚本是 `build/scripts/make-apt-repo.py`（本仓库维护），
+dsh-repo 每次构建时从这里的 `main` 拉过去用 —— **单一来源**，不复制。
 
 **方式二：直接下载 deb**
 
 从 [Releases](https://github.com/twoyears666/dsh-ios/releases) 拿
 `com.twoyears.dsh_*_iphoneos-arm64.deb`，用 Sileo / Filza 安装。
 
-> **为什么源用 Release 而不是 GitHub Pages**：apt 拼下载地址是
-> `ArchiveURI = REPO_URI + Filename`（`apt-pkg/indexfile.cc`），
-> `Filename` 只能是相对路径，绝对 URL 会被当普通字符串拼上去 ——
-> 所以索引和 deb 必须同源。而 git 单文件硬上限 100 MiB，本包 deb 约
-> 102 MiB，Pages 放不下。Release 单资产上限 2 GiB，且公开免认证下载
-> （302 → 签名 URL，apt 会跟随重定向）。
+> **为什么用 Pages 而不是 Release 资产**：最早试过「固定 tag 的 Release
+> 当仓库根」（flat 布局 `deb URL ./`），**Sileo 识别不了** —— release
+> asset 会 302 跳到 `release-assets.githubusercontent.com`，且带
+> `Content-Disposition: attachment`，加源时的元数据探测拿不到东西。
 >
-> 源就是那个固定 tag `repo` 的 Release：资产是
-> `Release` / `Packages` / `Packages.gz` / `*.deb`，每次发版用
-> `--clobber` 覆盖，所以源地址不变。**不要手动删那个 release。**
+> Pages 直接返回文件、content-type 正常、还能放 `index.html`。
+> 代价是 git 单文件 100 MiB 上限 —— 这正是把 Node 拆成独立包的原因：
+> 拆完 dsh 是 90 MiB、node 是 15 MiB，都在限制之下。
 
 ---
 

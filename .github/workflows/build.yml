@@ -22,11 +22,6 @@ on:
         description: 'DSH 版本'
         required: false
         default: '0.2.2-rc.5'
-      publish_repo:
-        description: '同时更新越狱源（发布到固定 tag repo）'
-        required: false
-        type: boolean
-        default: false
 
 permissions:
   contents: write
@@ -905,45 +900,15 @@ jobs:
           files: build/dist/*.deb
           generate_release_notes: true
 
-      # ----------------------------------------------------------------------
-      # 越狱源（apt 仓库）
+      # 越狱源不在这里发布 —— 见独立仓库 twoyears666/dsh-repo。
       #
-      # 为什么用「固定 tag 的 Release」而不是 GitHub Pages：
+      # 那个仓库的 publish.yml 每天（或手动）从本仓库的 `latest` release
+      # 拉 deb，生成标准 dists/ 布局，发到 GitHub Pages：
+      #   https://twoyears666.github.io/dsh-repo/
       #
-      # apt 拼下载地址是 ArchiveURI(File) = REPO_URI + URIEncode(File)
-      # （apt-pkg/indexfile.cc），所以 Packages 里的 Filename **只能是相对
-      # 路径**，绝对 URL 会被当成普通字符串拼上去。这就排除了
-      # 「索引放 Pages、deb 放 Release」的常见做法。
-      #
-      # 而索引和 deb 必须同源，Pages 又不行：git 单文件硬上限 100 MiB，
-      # 本包 deb 约 102 MiB。Release 单资产上限 2 GiB，且公开可免认证
-      # 下载（302 → 签名 URL），apt 会跟随重定向。
-      #
-      # 所以把 Release 当仓库根，用固定 tag `repo` + --clobber 覆盖，
-      # 保证源地址稳定：
-      #   https://github.com/OWNER/REPO/releases/download/repo/
-      #
-      # 触发条件：打 tag 发版时自动；或手动 dispatch 勾上 publish_repo。
-      # 不跟随 main 滚动 —— 源应该是「正式版」，不是每次提交。
-      # ----------------------------------------------------------------------
-      # 更新越狱源（总集）。逻辑在 build/scripts/publish-repo.sh，
-      # 和 .github/workflows/publish-repo.yml 共用同一份 —— 避免两处
-      # 各写一遍聚合逻辑。
-      #
-      # 先把这次的 deb 传进 repo release，再跑脚本：脚本会下载现有
-      # 资产（保留历史版本）→ 聚合外部源 → 重新生成索引 → 上传。
-      #
-      # 触发条件：打 tag 发版时自动；或手动 dispatch 勾上 publish_repo。
-      # 不跟随 main 滚动 —— 源应该是「正式版」，不是每次提交。
-      - name: 更新越狱源
-        if: startsWith(github.ref, 'refs/tags/v') || inputs.publish_repo
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          REPO_TAG: repo
-          REPO_SOURCES: ""
-
-          EXTRA_DEBS: "build/dist/*.deb"
-        run: bash build/scripts/publish-repo.sh
+      # 为什么不用「固定 tag 的 Release 当仓库根」：Sileo 识别不了 ——
+      # release asset 会 302 跳到 release-assets.githubusercontent.com，
+      # 且带 Content-Disposition: attachment，加源时探测拿不到元数据。
 
       # 滚动发布前先删掉上一轮留下的 deb。
       # 不删的话 latest 里会同时挂着新旧两个 deb，

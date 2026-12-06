@@ -1,11 +1,32 @@
 #!/usr/bin/env python3
 """
-make-apt-repo.py —— 生成 apt 仓库索引（Release + Packages）。
+make-apt-repo.py —— 生成 apt 仓库索引（flat 或 dists 布局）。
 
-## 为什么需要自己生成
+## 两种布局
 
-GitHub 没有现成的 apt 仓库托管，但可以拼出来：
-把 `Release` / `Packages` / `.deb` 放进**同一个 base URL 下**即可。
+**dists（推荐，`--layout dists`）** —— 正经越狱源都用这个：
+
+    <root>/dists/<suite>/Release
+    <root>/dists/<suite>/<component>/binary-<arch>/Packages[.gz]
+    <root>/pool/<component>/<首字母>/<包名>/<deb>
+
+**flat（默认）** —— 索引和 deb 平铺在根下，配合 `deb URL ./`：
+
+    <root>/Release
+    <root>/Packages[.gz]
+    <root>/<deb>
+
+## 为什么生产环境用 dists + GitHub Pages
+
+Sileo / Zebra 加源时会探测元数据。dists 结构对它们的探测逻辑最可靠。
+
+flat 布局在 **GitHub Release 资产**上实测**识别不了** —— release asset
+会 302 跳到 `release-assets.githubusercontent.com`，且带
+`Content-Disposition: attachment`，探测拿不到东西。
+
+所以生产用 Pages 托管 dists 布局（仓库：twoyears666/dsh-repo）。
+代价是 git 单文件 100 MiB 上限 —— dsh 因此拆成了
+com.twoyears.dsh（90 MiB）+ com.twoyears.node（15 MiB）。
 
 ## 关键约束（查 apt 源码确认的）
 
@@ -13,36 +34,23 @@ apt 拼下载地址是：
 
     ArchiveURI(File) = REPO_URI + URIEncode(File)      # apt-pkg/indexfile.cc
 
-也就是说 `Filename:` 字段**只能是相对路径**，绝对 URL 不行 ——
-`URIEncode` 只转义 `+ ~ 空格`，不会识别 `https://`。
-
-所以「索引放 GitHub Pages、deb 放 Releases」这个常见做法**行不通**：
-拼出来的地址会变成 `https://pages/repo/https://github.com/...`。
-
-可行的做法是让索引和 deb 同源：
-  · GitHub Pages  —— 但 git 单文件硬上限 100 MiB，本包的 deb 是 ~102 MiB，超了
-  · GitHub Release —— 单资产上限 2 GiB，且公开可免认证下载（302 → 签名 URL）
-
-所以用**固定 tag 的 Release 当仓库根**：
-
-    deb [trusted=yes] https://github.com/OWNER/REPO/releases/download/repo/ ./
-
-每次发版用 `gh release upload --clobber` 覆盖同名资产，URL 保持不变。
-
-## 输出
-
-  <out>/Release          仓库元信息 + Packages 的校验和
-  <out>/Packages         包列表（纯文本）
-  <out>/Packages.gz      gzip 压缩版（apt 优先拿这个）
-  <out>/<deb 文件名>      可选（--copy-deb 时复制过来）
+`URIEncode` 只转义 `+ ~ 空格`，不识别 `https://`。所以 `Filename:`
+**只能是相对路径**，绝对 URL 会被当普通字符串拼上去 ——
+「索引放 A、deb 放 B」这种做法行不通，两者必须同源。
 
 ## 用法
 
-  python3 make-apt-repo.py --out repo/ --base-url https://... \
-      com.twoyears.dsh_1.0.5_iphoneos-arm64.deb [more.deb ...]
+    # dists 布局（生产）
+    python3 make-apt-repo.py --out public --layout dists \
+        --base-url https://user.github.io/repo *.deb
 
-  # 只生成索引，不复制 deb（deb 已经由别的步骤上传）
-  python3 make-apt-repo.py --out repo/ --base-url https://... --no-copy *.deb
+    # flat 布局 + 从别的源聚合
+    python3 make-apt-repo.py --out repo --base-url https://... \
+        --aggregate https://other.github.io/src/ local.deb
+
+聚合（`--aggregate`）按 (包名, 架构) 分组，只取最新版本；
+版本比较实现了近似的 dpkg 规则（epoch:upstream-revision，
+`~` 排在所有字符之前，数字段按数值比）。
 """
 
 import argparse
