@@ -1,0 +1,61 @@
+name: Publish apt repo（总集源）
+
+# 一个源里聚合多个项目的包。
+#
+# ## 为什么单独一个工作流
+#
+# 「总集」需要在**别人发版时**也能刷新（比如 gecko-shell 出了新的
+# Reynard tweak），而不是只在 dsh 自己构建时刷新。所以做成独立工作流：
+#
+#   · workflow_dispatch    —— 手动点
+#   · repository_dispatch  —— 别的仓库发版后触发（type: refresh-repo）
+#   · workflow_call        —— 被 build.yml 调用（dsh 自己发版时）
+#
+# ## 加新项目
+#
+# 改下面的 REPO_SOURCES，一行一个源根 URL。
+#
+# 要求那个源是**扁平结构**（Release + Packages[.gz] 在根下）——
+# 大多数 GitHub Pages 的 Sileo 源都是这种。带 dists/ 层级的标准仓库
+# 不支持（只支持 flat）。
+#
+# ## 为什么源用 Release 而不是 Pages
+#
+# apt 拼下载地址是 ArchiveURI = REPO_URI + Filename（apt-pkg/indexfile.cc），
+# Filename 只能是相对路径，绝对 URL 会被当普通字符串拼上去 ——
+# 所以索引和 deb 必须同源。而 git 单文件硬上限 100 MiB，dsh 的 deb
+# 约 102 MiB，Pages 放不下。Release 单资产上限 2 GiB，且公开免认证下载。
+#
+# 具体流程见 build/scripts/publish-repo.sh。
+
+on:
+  workflow_dispatch:
+  repository_dispatch:
+    types: [refresh-repo]
+  workflow_call:
+
+permissions:
+  contents: write
+
+env:
+  # 源所在的 release tag。改了等于换地址，别随便改。
+  REPO_TAG: repo
+
+  # 要聚合的外部源，一行一个。# 开头是注释。
+  #
+  # 不要把自己加进来 —— 现有资产已经通过 gh release download
+  # 下载到本地了，再聚合一遍是重复劳动。
+  REPO_SOURCES: |
+    # Reynard 浏览器 tweaks（gecko-shell 的 GitHub Pages 源）
+    https://twoyears666.github.io/gecko-shell/
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 生成并发布
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash build/scripts/publish-repo.sh

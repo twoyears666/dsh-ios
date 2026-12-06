@@ -48,12 +48,17 @@ apt 拼下载地址是：
 import argparse
 import gzip
 import hashlib
+import io
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
+import urllib.error
+import urllib.parse
+import urllib.request
 from datetime import datetime, timezone
 
 # 控制包里我们关心的字段，按 Debian 习惯的顺序输出。
@@ -186,29 +191,203 @@ def make_release(packages_entries, base_url, out_dir, architectures):
     return '\n'.join(lines) + '\n'
 
 
+# ---------------------------------------------------------------- 聚合
+
+def _fetch(url, timeout=60):
+    """取一个 URL 的字节。失败抛异常。"""
+    req = urllib.request.Request(url, headers={'User-Agent': 'dsh-apt-repo/1.0'})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.read()
+
+
+def _fetch_first(urls, timeout=60):
+    """按顺序试多个 URL，返回第一个成功的（bytes, 实际 url）。"""
+    last = None
+    for u in urls:
+        try:
+            return _fetch(u, timeout), u
+        except urllib.error.HTTPError as e:
+            last = f'{u} → HTTP {e.code}'
+        except Exception as e:
+            last = f'{u} → {e}'
+    raise RuntimeError(f'都取不到，最后一次错误：{last}')
+
+
+def parse_packages(text):
+    """把 Packages 文本解析成条目列表（每个是 dict）。"""
+    entries = []
+    cur = {}
+    last_key = None
+    for line in text.splitlines():
+        if not line.strip():
+            if cur:
+                entries.append(cur)
+                cur = {}
+                last_key = None
+            continue
+        if line.startswith(' ') or line.startswith('\t'):
+            if last_key is not None and last_key in cur:
+                cur[last_key] += '\n' + line
+            continue
+        if ':' not in line:
+            continue
+        k, _, v = line.partition(':')
+        cur[k.strip()] = v.strip()
+        last_key = k.strip()
+    if cur:
+        entries.append(cur)
+    return entries
+
+
+def dpkg_version_key(v):
+    """
+    把 Debian 版本号转成可比较的 key（近似 dpkg 的规则）。
+
+    规则要点（简化但覆盖实际用法）：
+      · [epoch:]upstream[-revision]
+      · '~' 排在**所有**字符之前（所以 1.0~rc1 < 1.0）
+      · 数字段按数值比，非数字段按字典序比
+    完整实现很长，这里够用：我们的包版本都是 1.0.x 这种。
+    """
+    v = v.strip()
+    epoch = 0
+    if ':' in v:
+        e, _, v = v.partition(':')
+        try:
+            epoch = int(e)
+        except ValueError:
+            epoch = 0
+
+    def split(s):
+        # 把字符串切成 (数字, 非数字) 交替的段
+        out = []
+        for m in re.finditer(r'(\d+|[^\d]+)', s):
+            t = m.group(1)
+            if t.isdigit():
+                out.append((1, int(t), ''))
+            else:
+                # '~' 要比空串还小：把 ~ 换成 \x00 参与比较
+                out.append((0, 0, t.replace('~', '\x00')))
+        return out
+
+    return (epoch, split(v))
+
+
+def _newer(a, b):
+    """a 是否比 b 新（都用 dpkg_version_key 的结果）。"""
+    return a > b
+
+
+def aggregate(out_dir, source_url, verbose=True):
+    """
+    从一个已有的 apt 源里收集包，下载到 out_dir。
+
+    只取**每个 (包名, 架构) 的最新版本**。返回 {pkg: version} 供汇报。
+
+    @param out_dir 本地输出目录
+    @param source_url 源根 URL（会自动补末尾斜杠）
+    @returns {str: str}
+    """
+    base = source_url if source_url.endswith('/') else source_url + '/'
+    # apt 优先拿 .gz，我们也先试它
+    candidates = [base + 'Packages.gz', base + 'Packages.xz', base + 'Packages']
+    raw, used = _fetch_first(candidates)
+    if used.endswith('.gz'):
+        raw = gzip.decompress(raw)
+    text = raw.decode('utf-8', 'replace')
+
+    entries = parse_packages(text)
+    if not entries:
+        raise RuntimeError(f'{source_url}: Packages 是空的')
+
+    # 按 (Package, Architecture) 分组，留最新的
+    best = {}
+    for e in entries:
+        name = e.get('Package')
+        ver = e.get('Version')
+        arch = e.get('Architecture', '')
+        fn = e.get('Filename')
+        if not (name and ver and fn):
+            continue
+        key = (name, arch)
+        k = dpkg_version_key(ver)
+        if key not in best or _newer(k, best[key][0]):
+            best[key] = (k, ver, fn)
+
+    got = {}
+    for (name, arch), (_, ver, fn) in sorted(best.items()):
+        # Filename 是相对源根的路径（可能带 debs/ 前缀）
+        url = base + urllib.parse.quote(fn)
+        dest = os.path.join(out_dir, os.path.basename(fn))
+        try:
+            data = _fetch(url, timeout=600)
+        except Exception as e:
+            if verbose:
+                print(f'  ⚠ {name} {ver}: 下载失败（{e}），跳过')
+            continue
+        # 同名文件已存在且内容相同 → 不重复下载
+        if os.path.exists(dest):
+            if os.path.getsize(dest) == len(data):
+                got[name] = ver
+                continue
+            # 同名不同内容：加包名前缀避免覆盖
+            dest = os.path.join(out_dir, f'{name}_{os.path.basename(fn)}')
+        with open(dest, 'wb') as f:
+            f.write(data)
+        got[name] = ver
+        if verbose:
+            print(f'  ← {name} {ver}  ({len(data) / 1048576:.1f} MiB)')
+    return got
+
+
 def main():
-    ap = argparse.ArgumentParser(description='生成 apt 仓库索引')
-    ap.add_argument('debs', nargs='+', help='deb 文件（可多个，同包不同版本）')
+    ap = argparse.ArgumentParser(
+        description='生成 apt 仓库索引（支持从多个源聚合）')
+    ap.add_argument('debs', nargs='*', help='本地 deb 文件（可多个）')
     ap.add_argument('--out', required=True, help='输出目录')
     ap.add_argument('--base-url', required=True,
                     help='仓库根 URL（deb 和索引都要在它下面）')
+    ap.add_argument('--aggregate', action='append', default=[], metavar='URL',
+                    help='从另一个 apt 源收集包（可重复）。只取每个包的最新版本')
+    ap.add_argument('--dir', action='append', default=[], metavar='DIR',
+                    help='扫描目录里的 *.deb 一并收进来（可重复）')
     ap.add_argument('--no-copy', action='store_true',
-                    help='不把 deb 复制到输出目录（只生成索引）')
+                    help='不复制本地 deb 到输出目录（已在目录里时用）')
     ap.add_argument('--arch', default='iphoneos-arm64',
-                    help='Architecture 字段（默认 iphoneos-arm64）')
+                    help='兜底 Architecture（默认 iphoneos-arm64）')
     args = ap.parse_args()
 
     os.makedirs(args.out, exist_ok=True)
 
-    entries = []
-    archs = set()
+    # ---- 1. 聚合其他源 ----
+    if args.aggregate:
+        print('=== 聚合其他源 ===')
+        for src in args.aggregate:
+            print(f'源: {src}')
+            try:
+                got = aggregate(args.out, src)
+                print(f'  → {len(got)} 个包')
+            except Exception as e:
+                print(f'  ⚠ 跳过这个源：{e}', file=sys.stderr)
+
+    # ---- 2. 收本地 deb ----
+    local = []
     for deb in args.debs:
         if not os.path.exists(deb):
             print(f'❌ 找不到 {deb}', file=sys.stderr)
             return 1
-        fields, order = read_control(deb)
-        entries.append(format_entry(fields, order, deb, args.base_url))
-        archs.add(fields.get('Architecture', args.arch))
+        local.append(deb)
+    for d in args.dir:
+        if not os.path.isdir(d):
+            print(f'⚠ 不是目录，跳过：{d}', file=sys.stderr)
+            continue
+        for name in sorted(os.listdir(d)):
+            if name.endswith('.deb'):
+                local.append(os.path.join(d, name))
+
+    if local:
+        print('=== 本地包 ===')
+    for deb in local:
         if not args.no_copy:
             dest = os.path.join(args.out, os.path.basename(deb))
             if os.path.abspath(dest) != os.path.abspath(deb):
@@ -216,25 +395,62 @@ def main():
         print(f'  + {os.path.basename(deb)}  '
               f'({os.path.getsize(deb) / 1048576:.1f} MiB)')
 
-    # Packages：条目之间空一行
+    # ---- 3. 扫输出目录，所有 deb 都进索引 ----
+    #
+    # 为什么扫目录而不是只用传进来的：聚合会把别的源的包写进来，
+    # 工作流还会先把已有 release 资产下载进来（保留历史版本）。
+    # 扫目录能自然覆盖这两种情况。
+    all_debs = sorted(
+        os.path.join(args.out, n) for n in os.listdir(args.out)
+        if n.endswith('.deb'))
+    if not all_debs:
+        print('❌ 输出目录里一个 deb 都没有', file=sys.stderr)
+        return 1
+
+    entries = []
+    archs = set()
+    seen = {}
+    for deb in all_debs:
+        try:
+            fields, order = read_control(deb)
+        except Exception as e:
+            print(f'  ⚠ {os.path.basename(deb)}: 读不了控制信息（{e}），跳过',
+                  file=sys.stderr)
+            continue
+        name = fields.get('Package', '?')
+        ver = fields.get('Version', '?')
+        arch = fields.get('Architecture', args.arch)
+        archs.add(arch)
+        key = (name, ver, arch)
+        if key in seen:
+            # 同一个包同一版本出现两份（聚合来的 + 本地的）→ 留本地的
+            continue
+        seen[key] = True
+        entries.append(format_entry(fields, order, deb, args.base_url))
+
+    # 按包名+版本排序，输出稳定
+    entries.sort(key=lambda t: (t.split('\n')[0], t.split('\n')[1]))
+
     packages = '\n\n'.join(entries) + '\n'
     pkg_path = os.path.join(args.out, 'Packages')
     with open(pkg_path, 'w', encoding='utf-8') as f:
         f.write(packages)
 
-    # Packages.gz：必须用 mtime=0，否则每次构建字节不同，
+    # Packages.gz 必须 mtime=0，否则每次构建字节不同，
     # apt 会认为索引变了，白下载
     gz_path = os.path.join(args.out, 'Packages.gz')
     with open(gz_path, 'wb') as raw:
         with gzip.GzipFile(filename='', mode='wb', fileobj=raw, mtime=0) as gz:
             gz.write(packages.encode('utf-8'))
 
-    release = make_release(entries, args.base_url, args.out, sorted(archs) or [args.arch])
+    release = make_release(entries, args.base_url, args.out,
+                           sorted(archs) or [args.arch])
     with open(os.path.join(args.out, 'Release'), 'w', encoding='utf-8') as f:
         f.write(release)
 
     print()
     print(f'✅ 仓库索引已生成到 {args.out}/')
+    print(f'   包数          {len(entries)}')
     print(f'   Packages      {os.path.getsize(pkg_path):>10} 字节')
     print(f'   Packages.gz   {os.path.getsize(gz_path):>10} 字节')
     print(f'   Release       {os.path.getsize(os.path.join(args.out, "Release")):>10} 字节')

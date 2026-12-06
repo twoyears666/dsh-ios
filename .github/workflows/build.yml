@@ -800,53 +800,25 @@ jobs:
       # 触发条件：打 tag 发版时自动；或手动 dispatch 勾上 publish_repo。
       # 不跟随 main 滚动 —— 源应该是「正式版」，不是每次提交。
       # ----------------------------------------------------------------------
-      - name: 生成 apt 仓库索引
-        if: startsWith(github.ref, 'refs/tags/v') || inputs.publish_repo
-        run: |
-          python3 build/scripts/make-apt-repo.py \
-            --out build/apt-repo --no-copy \
-            --base-url "https://github.com/${{ github.repository }}/releases/download/repo" \
-            build/dist/*.deb
-          echo "--- Packages ---"
-          cat build/apt-repo/Packages
-          echo "--- Release ---"
-          cat build/apt-repo/Release
-
-      - name: 发布到越狱源（tag repo）
+      # 更新越狱源（总集）。逻辑在 build/scripts/publish-repo.sh，
+      # 和 .github/workflows/publish-repo.yml 共用同一份 —— 避免两处
+      # 各写一遍聚合逻辑。
+      #
+      # 先把这次的 deb 传进 repo release，再跑脚本：脚本会下载现有
+      # 资产（保留历史版本）→ 聚合外部源 → 重新生成索引 → 上传。
+      #
+      # 触发条件：打 tag 发版时自动；或手动 dispatch 勾上 publish_repo。
+      # 不跟随 main 滚动 —— 源应该是「正式版」，不是每次提交。
+      - name: 更新越狱源
         if: startsWith(github.ref, 'refs/tags/v') || inputs.publish_repo
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          REPO="${{ github.repository }}"
-          BASE="https://github.com/${REPO}/releases/download/repo/"
-
-          if ! gh release view repo --repo "$REPO" >/dev/null 2>&1; then
-            # 用 --notes-file 而不是 --notes：多行说明里带反引号和空行，
-            # 内联到 shell 引号里很容易出转义问题。
-            cat > /tmp/repo-notes.md <<NOTES
-          DeepSeek Harness 的 apt 仓库（越狱源）。
-
-          在 Sileo / Zebra 里添加源：
-
-              ${BASE}
-
-          这个 release 的资产就是仓库本体：
-          Release / Packages / Packages.gz / *.deb
-
-          每次发版用 --clobber 覆盖同名资产，所以源地址保持不变。
-          **不要手动删除这个 release** —— 删了源就 404。
-          NOTES
-            gh release create repo --repo "$REPO" \
-              --title "apt 源（越狱源）" \
-              --notes-file /tmp/repo-notes.md
-          fi
-
-          gh release upload repo --repo "$REPO" --clobber \
-            build/dist/*.deb \
-            build/apt-repo/Release \
-            build/apt-repo/Packages \
-            build/apt-repo/Packages.gz
-          echo "✅ 已发布：$BASE"
+          REPO_TAG: repo
+          REPO_SOURCES: |
+            # Reynard 浏览器 tweaks（gecko-shell 的 GitHub Pages 源）
+            https://twoyears666.github.io/gecko-shell/
+          EXTRA_DEBS: "build/dist/*.deb"
+        run: bash build/scripts/publish-repo.sh
 
       # 滚动发布前先删掉上一轮留下的 deb。
       # 不删的话 latest 里会同时挂着新旧两个 deb，

@@ -1,0 +1,46 @@
+Package: com.soum91.reynarddefault
+Version: 0.1.0.1
+Architecture: iphoneos-arm64
+Section: Tweaks
+Maintainer: soum91
+Installed-Size: 172
+Depends: ellekit
+Filename: ReynardDefault-0.1.0-build-1.deb
+Size: 10072
+SHA256: 557df3cdb9702ca1a64262a63589159d57f89fdfea75d454b59d1e9e4d5ea455
+Name: Reynard Default Browser
+Description: Opens web links from other apps in Reynard instead of Safari (experimental)
+Author: soum91
+
+Package: com.soum91.webkitpatch
+Version: 0.1.0.1
+Architecture: iphoneos-arm64
+Section: Tweaks
+Maintainer: soum91
+Installed-Size: 412
+Depends: ellekit, preferenceloader
+Filename: WebKitPatch-0.1.0-build-1.deb
+Size: 14912
+SHA256: 6b9a6de13ad041ca24336b2ba54d46c780e524083a654fb1419fa176d2a2d474
+Name: WebKit Patch
+Description: Brings missing modern web features to the old system WebKit (JS polyfills, optional UA and feature flags) in Safari and apps (experimental)
+Author: soum91
+
+Package: com.twoyears.dsh
+Version: 1.0.5
+Architecture: iphoneos-arm64
+Section: Development
+Priority: optional
+Maintainer: twoyears <noreply@localhost>
+Installed-Size: 604256
+Depends: firmware (>= 14.0), ca-certificates, uikittools, libiosexec1
+Recommends: git, ripgrep, bash
+Suggests: openssh-server
+Filename: com.twoyears.dsh_1.0.5_iphoneos-arm64.deb
+Size: 106855424
+SHA256: d52f27fa13fcc1058397ff3b69d989f736a287103fd3d3c80cb19110c5033a1f
+Name: DeepSeek Harness
+Description: DeepSeek Harness for rootless jailbroken iOS
+ Self-contained runtime: Node.js 24.19.0 (iOS arm64) plus the full
+ @deepseek-ai/dsh dependency tree with native addons replaced by
+ pure-JS shims. Includes the native UIKit shell app.

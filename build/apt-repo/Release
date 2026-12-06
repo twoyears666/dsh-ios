@@ -1,0 +1,17 @@
+Origin: dsh-ios
+Label: dsh-ios
+Suite: stable
+Codename: ios
+Date: Sun, 06 Dec 2026 07:02:30 UTC
+Architectures: iphoneos-arm64
+Components: main
+Description: DeepSeek Harness for jailbroken iOS/iPadOS
+MD5Sum:
+ 9cde0f861a424edcef75ef1af47c79dd             1604 Packages
+ 1fecc8a4013aa8c022f57ee9c13ca048              847 Packages.gz
+SHA1:
+ 29e31a762be9646e7f8662b10a30b0bcf2670f68             1604 Packages
+ 72244e78bd196eee70f8a7b5c1b8bbd5935fb706              847 Packages.gz
+SHA256:
+ 885b88c99fadc970138d08481f6c15d8bba03d5931d3729ecf9bab9e731136d9             1604 Packages
+ 7e18354a123426e9ccd1ed50eff1818a8cf831736b2ffc7d9a46bb9d408a429e              847 Packages.gz
