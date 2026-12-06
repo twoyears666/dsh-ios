@@ -33,6 +33,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const zlib = require('node:zlib');
 
 const SRC = process.argv[2];
 const STAGE = process.argv[3];
@@ -254,6 +255,99 @@ for (const [key, items] of groups) {
 }
 
 console.log(`会话: 复制 ${copied} 个，跳过 ${skippedArchived} 个归档（${(bytes / 1048576).toFixed(1)} MB）`);
+
+// ---------------------------------------------------------------- 4.5 改写会话 header 的 cwd
+//
+// ⚠ 这是最容易被忽略的一步，也是最关键的。
+//
+// 会话日志文件（session.vN.jsonl.zstd）的**第一帧**是一行 header，
+// 里面存着创建时的 cwd：
+//   {"type":"session","version":4,"id":"session-xxx",
+//    "cwd":"/Users/ipadbookpro/.../vfl",...}
+//
+// dsh 读会话时会做一致性校验（assertStoredIdentity）：
+// 用 header.cwd 算出 projectKey，要求它和**文件实际所在的目录名**一致。
+// 目录名改了、header 没改，就会报：
+//   corrupt session log "...": header id "..." and cwd identify "..."
+// 然后 workspaceRegistry 服务起不来 → 会话和工作区控制器全部 pending
+// → 界面空白（但数据其实都在磁盘上）。
+//
+// 格式细节：文件是多帧 zstd 拼接（每次追加一帧），读取端要求
+// **第一帧正好是一行 header**（assertIndependentHeaderFrame：
+// 解出来必须只有一个换行且在末尾）。所以只替换第一帧：
+//   新文件 = compress(header行) + compress(其余全部明文)
+// 明文内容除 cwd 外完全不变。
+
+/**
+ * 改写一个会话日志 header 里的 cwd。
+ * @param {string} file
+ * @returns {boolean} 是否改动
+ */
+function rewriteSessionHeaderCwd(file) {
+  let buf;
+  try {
+    buf = fs.readFileSync(file);
+  } catch {
+    return false;
+  }
+  // 只处理 zstd 帧（明文 .jsonl 走另一条分支）
+  if (buf.length < 4 || buf.readUInt32LE(0) !== 0xfd2fb528) return false;
+
+  let plain;
+  try {
+    plain = zlib.zstdDecompressSync(buf);
+  } catch {
+    return false;
+  }
+  const nl = plain.indexOf(10);
+  if (nl < 0) return false;
+
+  let header;
+  try {
+    header = JSON.parse(plain.subarray(0, nl).toString('utf8'));
+  } catch {
+    return false;
+  }
+  if (!header || typeof header.cwd !== 'string' || header.cwd.length === 0) return false;
+
+  const mapped = mapPath(header.cwd);
+  if (mapped === header.cwd) return false;
+
+  header.cwd = mapped;
+  const newHeaderLine = Buffer.from(JSON.stringify(header) + '\n', 'utf8');
+  const rest = plain.subarray(nl + 1);
+
+  try {
+    fs.writeFileSync(file, Buffer.concat([
+      zlib.zstdCompressSync(newHeaderLine),
+      zlib.zstdCompressSync(rest),
+    ]));
+    return true;
+  } catch (e) {
+    console.error(`  ⚠ 改写 ${path.basename(path.dirname(file))} 失败: ${e.message}`);
+    return false;
+  }
+}
+
+let headerFixed = 0;
+let headerSeen = 0;
+(function walkSessionLogs(dir) {
+  let entries;
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const e of entries) {
+    const full = path.join(dir, e.name);
+    if (e.isDirectory()) { walkSessionLogs(full); continue; }
+    if (!/^session\.v\d+\.jsonl(\.zstd)?$/.test(e.name)) continue;
+    headerSeen++;
+    if (rewriteSessionHeaderCwd(full)) headerFixed++;
+  }
+})(DST_SESSIONS);
+
+console.log(`会话 header: 检查 ${headerSeen} 个，改写 ${headerFixed} 个 cwd`);
 
 // ---------------------------------------------------------------- 5. 预建工作区目录
 
