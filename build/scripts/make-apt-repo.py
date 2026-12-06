@@ -129,13 +129,18 @@ def read_control(deb_path):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def format_entry(fields, order, deb_path, base_url):
-    """拼一个 Packages 条目。"""
+def format_entry(fields, order, deb_path, base_url, rel=None):
+    """
+    拼一个 Packages 条目。
+
+    @param rel Filename 的值（相对仓库根的路径）。
+               不传则用文件名本身（flat 布局）。
+    """
     out = {}
     for key in order:
         out[key] = fields[key]
 
-    out['Filename'] = os.path.basename(deb_path)
+    out['Filename'] = rel if rel is not None else os.path.basename(deb_path)
     out['Size'] = str(os.path.getsize(deb_path))
     out['SHA256'] = sha256_of(deb_path)
 
@@ -340,6 +345,100 @@ def aggregate(out_dir, source_url, verbose=True):
     return got
 
 
+# ---------------------------------------------------------------- dists 布局
+
+def build_dists(out_dir, debs, base_url, suite, component, arch,
+                copy=True, verbose=True):
+    """
+    生成**标准 dists 布局**（正经越狱源都用这个）。
+
+        <root>/dists/<suite>/Release
+        <root>/dists/<suite>/<component>/binary-<arch>/Packages[.gz]
+        <root>/pool/<component>/<首字母>/<包名>/<deb>
+
+    为什么优先用这个而不是 flat：Sileo / Zebra 加源时的探测逻辑对
+    dists 结构最可靠。flat（`deb URL ./`）在 GitHub Release 资产上
+    实测识别不了 —— 那还涉及 302 跳转和 Content-Disposition: attachment。
+
+    返回生成的 Packages 条目数。
+    """
+    pool = os.path.join(out_dir, 'pool', component)
+    pkgdir = os.path.join(out_dir, 'dists', suite, component,
+                          'binary-' + arch)
+    os.makedirs(pkgdir, exist_ok=True)
+
+    entries = []
+    archs = set()
+    for deb in debs:
+        fields, order = read_control(deb)
+        name = fields.get('Package')
+        ver = fields.get('Version')
+        a = fields.get('Architecture', arch)
+        if not name or not ver:
+            if verbose:
+                print(f'  ⚠ {os.path.basename(deb)}: control 缺 Package/Version，跳过')
+            continue
+        archs.add(a)
+
+        # 池化路径：pool/<comp>/<首字母>/<包名>/<文件名>
+        # 首字母用 lib 前缀规则（libfoo → l/libfoo），和 Debian 一致
+        first = name[0].lower()
+        if name.startswith('lib') and len(name) > 3:
+            first = 'lib' + name[3]
+        dest_dir = os.path.join(pool, first, name)
+        os.makedirs(dest_dir, exist_ok=True)
+        dest = os.path.join(dest_dir, os.path.basename(deb))
+        if copy and os.path.abspath(dest) != os.path.abspath(deb):
+            shutil.copy2(deb, dest)
+
+        # Filename 相对**仓库根**
+        rel = os.path.relpath(dest, out_dir).replace(os.sep, '/')
+        entries.append(format_entry(fields, order, dest, base_url, rel))
+        if verbose:
+            print(f'  + {name} {ver}  → {rel}')
+
+    entries.sort(key=lambda t: t.split('\n')[0])
+
+    packages = '\n\n'.join(entries) + '\n'
+    with open(os.path.join(pkgdir, 'Packages'), 'w', encoding='utf-8') as f:
+        f.write(packages)
+    with open(os.path.join(pkgdir, 'Packages.gz'), 'wb') as raw:
+        with gzip.GzipFile(filename='', mode='wb', fileobj=raw, mtime=0) as gz:
+            gz.write(packages.encode('utf-8'))
+
+    # Release 放在 dists/<suite>/ 下，校验和的路径**相对该目录**
+    now = datetime.now(timezone.utc).strftime('%a, %d %b %Y %H:%M:%S UTC')
+    lines = [
+        'Origin: dsh-ios',
+        'Label: dsh-ios',
+        'Suite: ' + suite,
+        'Codename: ' + suite,
+        'Version: 1.0',
+        'Date: ' + now,
+        'Architectures: ' + ' '.join(sorted(archs) or [arch]),
+        'Components: ' + component,
+        'Description: DeepSeek Harness for jailbroken iOS/iPadOS',
+    ]
+    rel_prefix = component + '/binary-' + arch + '/'
+    for label, algo in (('MD5Sum', 'md5'), ('SHA1', 'sha1'), ('SHA256', 'sha256')):
+        rows = []
+        for fn in ('Packages', 'Packages.gz'):
+            p = os.path.join(pkgdir, fn)
+            h = hashlib.new(algo)
+            with open(p, 'rb') as f:
+                for chunk in iter(lambda: f.read(1 << 20), b''):
+                    h.update(chunk)
+            rows.append(f' {h.hexdigest()} {os.path.getsize(p):>16} {rel_prefix}{fn}')
+        lines.append(label + ':')
+        lines.extend(rows)
+
+    with open(os.path.join(out_dir, 'dists', suite, 'Release'), 'w',
+              encoding='utf-8') as f:
+        f.write('\n'.join(lines) + '\n')
+
+    return len(entries)
+
+
 def main():
     ap = argparse.ArgumentParser(
         description='生成 apt 仓库索引（支持从多个源聚合）')
@@ -355,6 +454,13 @@ def main():
                     help='不复制本地 deb 到输出目录（已在目录里时用）')
     ap.add_argument('--arch', default='iphoneos-arm64',
                     help='兜底 Architecture（默认 iphoneos-arm64）')
+    ap.add_argument('--layout', choices=['flat', 'dists'], default='flat',
+                    help='flat = 索引和 deb 平铺在根下；'
+                         'dists = 标准 dists/ 结构（Sileo 兼容性更好）')
+    ap.add_argument('--suite', default='stable',
+                    help='dists 布局的 suite 名（默认 stable）')
+    ap.add_argument('--component', default='main',
+                    help='dists 布局的 component（默认 main）')
     args = ap.parse_args()
 
     os.makedirs(args.out, exist_ok=True)
@@ -394,6 +500,45 @@ def main():
                 shutil.copy2(deb, dest)
         print(f'  + {os.path.basename(deb)}  '
               f'({os.path.getsize(deb) / 1048576:.1f} MiB)')
+
+    # ---- 2.5 dists 布局：直接走另一条路 ----
+    if args.layout == 'dists':
+        # 聚合/本地 deb 已经在 $WORK 里了，dists 布局要的是「所有 deb 文件」。
+        # 注意 pool/ 里已经复制过的也要算进来，所以扫整个目录树。
+        all_debs = []
+        for dirpath, _, filenames in os.walk(args.out):
+            for n in sorted(filenames):
+                if n.endswith('.deb'):
+                    all_debs.append(os.path.join(dirpath, n))
+        if not all_debs:
+            print('❌ 输出目录里一个 deb 都没有', file=sys.stderr)
+            return 1
+        # pool/ 里已有的先清掉，避免重复（它们会被重新复制）
+        pool_root = os.path.join(args.out, 'pool')
+        if os.path.isdir(pool_root):
+            shutil.rmtree(pool_root)
+        # 根下散落的 deb（聚合/本地拿到的）也要收进 pool
+        root_debs = [d for d in all_debs if os.path.dirname(d) == args.out]
+        others = [d for d in all_debs if os.path.dirname(d) != args.out]
+        src = root_debs + others
+        n = build_dists(args.out, src, args.base_url,
+                        args.suite, args.component, args.arch,
+                        copy=True)
+        # 根下那份是聚合/本地拿到的原始文件，已经复制进 pool/ 了，
+        # 留着会让站点体积翻倍（Pages 有 1 GB 上限）。
+        for d in root_debs:
+            try:
+                os.remove(d)
+            except OSError:
+                pass
+        print()
+        print(f'✅ dists 仓库已生成到 {args.out}/')
+        print(f'   包数: {n}')
+        print()
+        print('   源地址（加到 Sileo/Zebra）：')
+        print(f'     {args.base_url.rstrip("/")}/')
+        print(f'     （suite={args.suite} component={args.component}）')
+        return 0
 
     # ---- 3. 扫输出目录，所有 deb 都进索引 ----
     #
