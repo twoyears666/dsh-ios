@@ -35,6 +35,7 @@ EXECUTABLE_BASENAMES = {
     # 会话迁移检测脚本。App 用 isExecutableFileAtPath 判断它存不存在，
     # 权限丢了就永远不弹「是否迁移」——而且不报错，最难查。
     "dsh-import-scan",
+    "dsh-export",
 }
 
 
