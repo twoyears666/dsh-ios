@@ -36,6 +36,14 @@
 
 set -u
 
+# 参数：--no-backup 跳过备份（全新安装时用不上，省得留目录）
+NO_BACKUP=0
+for a in "$@"; do
+    case "$a" in
+        --no-backup) NO_BACKUP=1 ;;
+    esac
+done
+
 ROOT=/var/mobile/Media/deepseek-harness
 DATA="$ROOT/data"
 WS="$ROOT/workspaces"
@@ -100,25 +108,43 @@ echo "✅ 内容检查通过（无 profiles、含 workspaces）"
 echo
 
 # ---------------------------------------------------------------- 备份
+#
+# 只在**真有文件**时才备份。
+#
+# 原来用 `[ -e "$DATA/$part" ]` 判断，但全新安装本来就会建出空的
+# data/sessions、data/storages 等目录 —— 于是每次导入都白备份一堆
+# 空目录，在 Media 下留个 data-backup-xxx，看着像装坏了。
+# 现在数实际文件，0 个就直接原地覆盖，目录保持「刚装完」的样子。
+
+# 数目录里的文件数（不存在算 0）
+count_files() {
+    [ -d "$1" ] || { echo 0; return; }
+    find "$1" -type f 2>/dev/null | wc -l | tr -d ' '
+}
 
 mkdir -p "$DATA" 2>/dev/null || true
 
-NEED_BACKUP=0
+EXISTING=0
 for part in sessions storages skills attachments; do
-    [ -e "$DATA/$part" ] && NEED_BACKUP=1
+    EXISTING=$((EXISTING + $(count_files "$DATA/$part")))
 done
 
-if [ "$NEED_BACKUP" = "1" ]; then
+if [ "${NO_BACKUP:-0}" = "1" ]; then
+    echo "现有数据 ${EXISTING} 个文件（--no-backup，直接覆盖）"
+elif [ "$EXISTING" -gt 0 ]; then
     BAK="$ROOT/data-backup-$(date +%Y%m%d-%H%M%S)"
-    echo "现有数据存在，先备份到："
+    echo "现有数据有 ${EXISTING} 个文件，先备份到："
     echo "  $BAK"
+    echo "  （确认没问题后可以删掉这个目录）"
     mkdir -p "$BAK" 2>/dev/null
     for part in sessions storages skills attachments; do
         [ -e "$DATA/$part" ] || continue
         mv "$DATA/$part" "$BAK/" 2>/dev/null && echo "  已移走 $part"
     done
-    echo
+else
+    echo "现有数据为空（全新安装），直接写入，不产生备份目录"
 fi
+echo
 
 # ---------------------------------------------------------------- 解压
 
@@ -154,8 +180,8 @@ if [ -d "$TMP/workspaces" ]; then
     done
 fi
 
-# MANIFEST 不放进数据目录
-[ -f "$TMP/MANIFEST.txt" ] && mv "$TMP/MANIFEST.txt" "$ROOT/MANIFEST-mac-export.txt" 2>/dev/null
+# MANIFEST 收进 data/ 当隐藏文件，别在 Media 根下留垃圾
+[ -f "$TMP/MANIFEST.txt" ] && mv "$TMP/MANIFEST.txt" "$DATA/.import-manifest.txt" 2>/dev/null
 
 rm -rf "$TMP" 2>/dev/null
 echo "✅ 解压完成"
