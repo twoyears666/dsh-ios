@@ -32,6 +32,9 @@ EXECUTABLE_BASENAMES = {
     "pty_helper",   # node-pty 的真 PTY 启动器（C 编译产物）
     "node",         # 内核运行时
     "dsh", "dsh-ctl", "dsh-doctor", "dsh-url",
+    # 会话迁移检测脚本。App 用 isExecutableFileAtPath 判断它存不存在，
+    # 权限丢了就永远不弹「是否迁移」——而且不报错，最难查。
+    "dsh-import-scan",
 }
 
 
