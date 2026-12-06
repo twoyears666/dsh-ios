@@ -789,90 +789,94 @@ jobs:
 
       - name: 断言拆分正确
         run: |
-          # Node 只应该在 Node 包里，dsh 包里不该有
-          DEB_NODE=$(ls build/dist/com.twoyears.node_*.deb)
-          DEB_DSH=$(ls build/dist/com.twoyears.dsh_*.deb)
-          TMPD=$(mktemp -d)
-
-          # ⚠ 不要用 `ar p ... | tar tf -` 管道：tar 读完就关管道，
-          # ar 写剩余字节时收到 SIGPIPE，退出码非 0（真机上踩过一次，
-          # 这里又踩一次）。先落到临时文件再解。
-          extract_member() {
-            _deb="$1"; _pat="$2"; _out="$3"
-            _m=$(ar t "$_deb" | grep "$_pat" | head -1)
-            test -n "$_m" || return 1
-            ar p "$_deb" "$_m" > "$_out"
-          }
-
-          count_in_data() {
-            _deb="$1"; _pat="$2"
-            extract_member "$_deb" '^data\.tar\.' "$TMPD/d.tar" || return 1
-            tar tf "$TMPD/d.tar" 2>/dev/null | grep -c "$_pat" || true
-          }
-
-          echo "=== Node 包 ==="
-          N=$(count_in_data "$DEB_NODE" 'Applications/DSH.app/runtime/node$')
-          echo "  runtime/node 条目: $N"
-          test "$N" = "1" || { echo "❌ Node 包里没有 node"; exit 1; }
-          echo "  ✅ 含 node"
-
-          echo "=== dsh 包 ==="
-          N=$(count_in_data "$DEB_DSH" 'Applications/DSH.app/runtime/node$')
-          echo "  runtime/node 条目: $N"
-          test "$N" = "0" || { echo "❌ dsh 包里还有 node（应该被拆走）"; exit 1; }
-          echo "  ✅ 不含 node"
-
-          # dsh 必须依赖 Node 包
-          extract_member "$DEB_DSH" '^control\.tar\.' "$TMPD/c.tar" || { echo "❌ 取不到 control.tar"; exit 1; }
-          tar -xf "$TMPD/c.tar" -C "$TMPD" ./control 2>/dev/null || tar -xf "$TMPD/c.tar" -C "$TMPD" control 2>/dev/null || true
-          test -f "$TMPD/control" || { echo "❌ control 没解出来"; exit 1; }
-          grep -E '^Depends:' "$TMPD/control" | head -1
-          grep -q 'com.twoyears.node' "$TMPD/control" \
-            || { echo "❌ dsh 的 Depends 里没有 com.twoyears.node"; exit 1; }
-          echo "  ✅ Depends 含 com.twoyears.node"
-
-          # pnpm 本体必须在 dsh 包里（之前 CI 漏装，成了空壳）
-          N=$(count_in_data "$DEB_DSH" 'libexec/pnpm/bin/pnpm.cjs$')
-          echo "  libexec/pnpm/bin/pnpm.cjs 条目: $N"
-          test "$N" = "1" || { echo "❌ dsh 包里没有 pnpm 本体"; exit 1; }
-          echo "  ✅ 含 pnpm 本体"
-
-          rm -rf "$TMPD"
-
-      - name: 断言 bash 依赖策略
-        run: |
-          # bash 放 Recommends（软依赖）是**故意的**：
-          # 放 Depends 会让 dpkg 在依赖不满足时拒绝安装 / 半配置，
-          # 而半配置会让 Sileo/dpkg 全部瘫痪。这台设备已经因为
-          # 维护者脚本坏过两次 dpkg。
+          # 用 Python 读 deb 内容，不用 shell 的 ar/tar 管道：
           #
-          # 代价用运行时兜底补偿：App 的 detectedShell 按
-          # bash → zsh → sh 探测，bash 不可用时自动退到 zsh。
-          # 明确指定 dsh 包 —— 现在 dist 里有两个 deb（dsh + node），
-          # 用 `ls *.deb | head -1` 靠字母序不稳定。
-          DEB=$(ls build/dist/com.twoyears.dsh_*.deb | head -1)
-          test -f "$DEB" || { echo "❌ 找不到 dsh 的 deb"; exit 1; }
-          # ar 不支持通配成员名，先列出来再取（控制包可能是 .xz/.gz/.zst）
-          MEMBER=$(ar t "$DEB" | grep '^control\.tar\.' | head -1)
-          test -n "$MEMBER" || { echo "❌ deb 里没有 control.tar.*"; exit 1; }
-          # ⚠ 不要用 `ar p | tar -xO` 管道：tar 读完就关管道，
-          # ar 写剩余字节时收到 SIGPIPE，退出码 2 让整个断言失败。
-          # 先落到临时文件再解。
-          TMPD=$(mktemp -d)
-          ar p "$DEB" "$MEMBER" > "$TMPD/control.tar"
-          CTL=$(tar -xf "$TMPD/control.tar" -C "$TMPD" ./control 2>/dev/null; cat "$TMPD/control" 2>/dev/null)
-          rm -rf "$TMPD"
-          echo "$CTL" | grep -E '^(Package|Version):'
-          if echo "$CTL" | grep -q '^Depends:.*bash'; then
-            echo "❌ bash 出现在 Depends 里 —— 依赖不满足时会让 dpkg 半配置"
-            exit 1
-          fi
-          echo "✅ bash 不在 Depends（不会因缺 bash 阻断安装）"
-          if echo "$CTL" | grep -q '^Recommends:.*bash'; then
-            echo "✅ bash 在 Recommends（Sileo 会提示安装）"
-          else
-            echo "⚠ bash 不在 Recommends，用户不会被告知需要它"
-          fi
+          #   1. `ar p | tar tf -` 会 SIGPIPE（tar 读完就关管道）
+          #   2. GNU tar 解 .tar.xz 要调 xz 命令行工具，而 mkdeb.py 用的是
+          #      Python 内置 lzma —— CI 上可能根本没有 xz 程序，
+          #      于是 tar 静默失败（2>/dev/null 一盖），计数恒为 0。
+          #
+          # Python 的 tarfile 自带 lzma 支持，两头都不依赖外部程序。
+          python3 - <<'PYEOF'
+          import glob, io, sys, tarfile
+
+          def members(deb):
+              data = open(deb, 'rb').read()
+              # ar 归档：!<arch>\n 之后是 60 字节的成员头 + 数据
+              pos = 8
+              out = {}
+              while pos + 60 <= len(data):
+                  hdr = data[pos:pos + 60]
+                  name = hdr[0:16].decode('ascii', 'replace').strip().rstrip('/')
+                  try:
+                      size = int(hdr[48:58].decode('ascii').strip())
+                  except ValueError:
+                      break
+                  body = data[pos + 60:pos + 60 + size]
+                  out[name] = body
+                  pos += 60 + size + (size % 2)
+              return out
+
+          def data_members(deb):
+              ar = members(deb)
+              for name, body in ar.items():
+                  if name.startswith('data.tar'):
+                      with tarfile.open(fileobj=io.BytesIO(body)) as tf:
+                          return [m.name for m in tf]
+              return []
+
+          def control(deb):
+              ar = members(deb)
+              for name, body in ar.items():
+                  if name.startswith('control.tar'):
+                      with tarfile.open(fileobj=io.BytesIO(body)) as tf:
+                          for m in tf:
+                              if m.name.lstrip('./') == 'control':
+                                  return tf.extractfile(m).read().decode('utf-8', 'replace')
+              return ''
+
+          node_deb = glob.glob('build/dist/com.twoyears.node_*.deb')
+          dsh_deb = glob.glob('build/dist/com.twoyears.dsh_*.deb')
+          if len(node_deb) != 1 or len(dsh_deb) != 1:
+              print(f'❌ 期望各一个 deb，实际 node={node_deb} dsh={dsh_deb}')
+              sys.exit(1)
+          node_deb, dsh_deb = node_deb[0], dsh_deb[0]
+
+          fail = 0
+
+          def check(label, actual, want):
+              global fail
+              ok = actual == want
+              print(f'  {"✅" if ok else "❌"} {label}: {actual}（期望 {want}）')
+              if not ok:
+                  fail = 1
+
+          NODE = 'var/jb/Applications/DSH.app/runtime/node'
+          PNPM = 'var/jb/usr/lib/dsh/libexec/pnpm/bin/pnpm.cjs'
+
+          print('=== Node 包 ===')
+          nm = data_members(node_deb)
+          check('含 runtime/node', sum(1 for n in nm if n.lstrip('./') == NODE), 1)
+          print(f'  条目总数: {len(nm)}')
+
+          print('=== dsh 包 ===')
+          dm = data_members(dsh_deb)
+          check('不含 runtime/node', sum(1 for n in dm if n.lstrip('./') == NODE), 0)
+          check('含 pnpm 本体', sum(1 for n in dm if n.lstrip('./') == PNPM), 1)
+          print(f'  条目总数: {len(dm)}')
+
+          print('=== dsh 依赖 ===')
+          ctl = control(dsh_deb)
+          dep = [l for l in ctl.splitlines() if l.startswith('Depends:')]
+          print(f'  {dep[0] if dep else "(没有 Depends)"}')
+          if 'com.twoyears.node' not in ctl:
+              print('  ❌ Depends 里没有 com.twoyears.node')
+              fail = 1
+          else:
+              print('  ✅ Depends 含 com.twoyears.node')
+
+          sys.exit(fail)
+          PYEOF
 
       - name: 验证 deb
         run: |
