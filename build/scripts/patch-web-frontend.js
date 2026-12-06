@@ -305,6 +305,69 @@ if (fs.existsSync(indexPath)) {
 }
 
 // ===========================================================================
+// 修「状态文字的扫光动画在 Gecko 里抽搐」
+//
+// 现象（真机）：「执行了命令 / 分析请求中」这类运行中的状态文字有一层
+// 扫光装饰，在 Gecko 里会**随机上下错位**，有时整层飞出可视区。
+// 每次渲染位置都不一样 —— 说明是合成层的问题，不是布局。
+//
+// 前端是怎么做的（dsh-web-frontend 的 shimmer 组件）：
+//
+//   <span data-shimmer>                      ← display: inline-grid
+//     <span class="_content">真实文字</span>  ← 底层
+//     <span class="_decoration">            ← position: absolute; inset: 0
+//       <span class="_sweep">               ← mask-image 渐变 + transform 动画
+//         <span class="_content _highlight">
+//           <span class="_text" data-shimmer-text="文字"/>   ← 空 span
+//         </span>                            ← 文字由 ::after + content:attr() 生成
+//       </span>
+//     </span>
+//   </span>
+//
+// CSS 里 _sweep 是 `transform: translate(-100%)` + `mask-image:
+// linear-gradient(105deg,...)` + `animation-timing-function: steps(48,end)`。
+//
+// 在 Gecko 的 WebRender 里，**transform 和 mask 同时作用于一个层**时，
+// 合成结果的位移是不稳定的（每次都不一样）。Chrome 上恰好正常。
+//
+// 修法：把扫光换成**只动 opacity** 的呼吸效果
+//   · 去掉 transform      → 不再产生位移，永远和文字本体重合
+//   · 去掉 mask-image     → 不依赖遮罩层合成
+//   · 只保留 opacity 动画 → 最稳的合成路径
+//
+// 视觉上从「一道光扫过」变成「整行微微发亮再暗下去」。
+// 这不是完美还原，但比随机抽搐好得多；真要还原扫光得改 WebRender，
+// 成本远高于这个装饰本身的价值。
+
+const shimmerFix = [
+  '<style id="dsh-ios-shimmer-fix">',
+  '/* Gecko(iOS): transform + mask 的组合层会随机错位，改成只动 opacity */',
+  '[data-shimmer] [class*="_sweep_"]{',
+  '  transform:none !important;',
+  '  -webkit-mask-image:none !important;',
+  '  mask-image:none !important;',
+  '  animation:dsh-ios-shimmer-breathe 1.5s ease-in-out .3s infinite !important;',
+  '}',
+  '@keyframes dsh-ios-shimmer-breathe{',
+  '  0%,100%{opacity:0}',
+  '  50%{opacity:.55}',
+  '}',
+  '</style>',
+].join('');
+
+const indexForShimmer = path.join(DIST, 'index.html');
+if (fs.existsSync(indexForShimmer)) {
+  let html = fs.readFileSync(indexForShimmer, 'utf8');
+  if (!html.includes('dsh-ios-shimmer-fix')) {
+    html = html.replace('</head>', '    ' + shimmerFix + '\n  </head>');
+    fs.writeFileSync(indexForShimmer, html, 'utf8');
+    console.log('[web] ✓ 已注入扫光动画修复（Gecko transform+mask 错位）');
+  } else {
+    console.log('[web] 已打过: 扫光动画修复');
+  }
+}
+
+// ===========================================================================
 // 修「卡在 Loading plugins…」
 //
 // 现象：界面永远停在启动遮罩「Loading plugins…」，Gecko / Renard / Safari
