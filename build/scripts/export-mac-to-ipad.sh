@@ -27,6 +27,9 @@
 
 set -eu
 
+# 脚本自身所在目录 —— 用来找同目录下的 export-filter.cjs
+HERE=$(cd "$(dirname "$0")" && pwd)
+
 SRC="${DSH_HOME:-$HOME/.dsh}"
 OUT="${1:-/Users/ipadbookpro/Desktop/dsh-mac-export.tar.gz}"
 
@@ -75,9 +78,32 @@ trap 'rm -rf "$STAGE"' EXIT INT TERM
 echo
 echo "准备暂存…"
 
+# sessions 和 storages 交给 node 处理：需要读 workspace.json 拿到
+# 归档会话列表（archivedSessionIds），把它们剔掉 ——
+# 用户明确说归档的不用导。
+#
+# 不能只删会话目录：workspace.json 里还留着指向它们的 sessionIds，
+# 导入后 UI 会出现空条目。所以两边一起过滤。
+FILTER="$HERE/export-filter.cjs"
+NODE_BIN=$(command -v node 2>/dev/null || true)
+
+if [ -f "$FILTER" ] && [ -n "${NODE_BIN:-}" ]; then
+    "$NODE_BIN" "$FILTER" "$SRC" "$STAGE" 2>&1 | sed 's/^/  /'
+else
+    echo "  ⚠ 找不到 export-filter.cjs 或 node，归档会话不会被剔除"
+    for part in sessions storages; do
+        [ -d "$SRC/$part" ] || continue
+        mkdir -p "$STAGE/$part"
+        ( cd "$SRC/$part" && tar cf - --exclude='session.lock' . ) 2>/dev/null \
+            | ( cd "$STAGE/$part" && tar xf - ) 2>/dev/null || true
+    done
+fi
+
+# 其余部分整体带
 for part in $INCLUDE; do
-    # sessions / storages / skills / attachments 整体带
-    # 但排除 lock 文件（会话锁，导入后会自动重建）
+    case "$part" in
+        sessions|storages) continue ;;   # 上面已处理
+    esac
     mkdir -p "$STAGE/$part"
     ( cd "$SRC/$part" && tar cf - --exclude='session.lock' . ) 2>/dev/null \
         | ( cd "$STAGE/$part" && tar xf - ) 2>/dev/null || true
