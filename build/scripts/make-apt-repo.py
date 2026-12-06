@@ -167,18 +167,19 @@ def format_entry(fields, order, deb_path, base_url, rel=None):
     return '\n'.join(lines)
 
 
-def make_release(packages_entries, base_url, out_dir, architectures):
+def make_release(packages_entries, base_url, out_dir, architectures,
+                 origin='twoyears', label='twoyears'):
     """生成 Release 文件（含 Packages 的校验和）。"""
     now = datetime.now(timezone.utc).strftime('%a, %d %b %Y %H:%M:%S UTC')
     lines = [
-        'Origin: dsh-ios',
-        'Label: dsh-ios',
+        'Origin: ' + origin,
+        'Label: ' + label,
         'Suite: stable',
         'Codename: ios',
         f'Date: {now}',
         'Architectures: ' + ' '.join(architectures),
         'Components: main',
-        'Description: DeepSeek Harness for jailbroken iOS/iPadOS',
+        'Description: twoyears repo - packages for jailbroken iOS/iPadOS',
         # flat 仓库（deb URL ./），没有 dists 层级
     ]
 
@@ -356,7 +357,7 @@ def aggregate(out_dir, source_url, verbose=True):
 # ---------------------------------------------------------------- dists 布局
 
 def build_dists(out_dir, debs, base_url, suite, component, arch,
-                copy=True, verbose=True):
+                copy=True, verbose=True, origin='twoyears', label='twoyears'):
     """
     生成**标准 dists 布局**（正经越狱源都用这个）。
 
@@ -417,15 +418,15 @@ def build_dists(out_dir, debs, base_url, suite, component, arch,
     # Release 放在 dists/<suite>/ 下，校验和的路径**相对该目录**
     now = datetime.now(timezone.utc).strftime('%a, %d %b %Y %H:%M:%S UTC')
     lines = [
-        'Origin: dsh-ios',
-        'Label: dsh-ios',
+        'Origin: ' + origin,
+        'Label: ' + label,
         'Suite: ' + suite,
         'Codename: ' + suite,
         'Version: 1.0',
         'Date: ' + now,
         'Architectures: ' + ' '.join(sorted(archs) or [arch]),
         'Components: ' + component,
-        'Description: DeepSeek Harness for jailbroken iOS/iPadOS',
+        'Description: twoyears repo - packages for jailbroken iOS/iPadOS',
     ]
     rel_prefix = component + '/binary-' + arch + '/'
     for label, algo in (('MD5Sum', 'md5'), ('SHA1', 'sha1'), ('SHA256', 'sha256')):
@@ -469,6 +470,10 @@ def main():
                     help='dists 布局的 suite 名（默认 stable）')
     ap.add_argument('--component', default='main',
                     help='dists 布局的 component（默认 main）')
+    ap.add_argument('--origin', default='twoyears',
+                    help='Release 的 Origin 字段（默认 twoyears）')
+    ap.add_argument('--label', default='twoyears',
+                    help='Release 的 Label 字段（默认 twoyears）')
     args = ap.parse_args()
 
     os.makedirs(args.out, exist_ok=True)
@@ -531,7 +536,7 @@ def main():
         src = root_debs + others
         n = build_dists(args.out, src, args.base_url,
                         args.suite, args.component, args.arch,
-                        copy=True)
+                        copy=True, origin=args.origin, label=args.label)
         # 根下那份是聚合/本地拿到的原始文件，已经复制进 pool/ 了，
         # 留着会让站点体积翻倍（Pages 有 1 GB 上限）。
         for d in root_debs:
@@ -597,7 +602,8 @@ def main():
             gz.write(packages.encode('utf-8'))
 
     release = make_release(entries, args.base_url, args.out,
-                           sorted(archs) or [args.arch])
+                           sorted(archs) or [args.arch],
+                           origin=args.origin, label=args.label)
     with open(os.path.join(args.out, 'Release'), 'w', encoding='utf-8') as f:
         f.write(release)
 
