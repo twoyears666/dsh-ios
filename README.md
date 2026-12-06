@@ -6,6 +6,36 @@
 
 ---
 
+## 安装
+
+**方式一：越狱源（推荐，可随源更新）**
+
+在 Sileo / Zebra 里添加源：
+
+```
+https://github.com/twoyears666/dsh-ios/releases/download/repo/
+```
+
+源未签名，Sileo 会提示风险，需要选择信任。
+
+**方式二：直接下载 deb**
+
+从 [Releases](https://github.com/twoyears666/dsh-ios/releases) 拿
+`com.twoyears.dsh_*_iphoneos-arm64.deb`，用 Sileo / Filza 安装。
+
+> **为什么源用 Release 而不是 GitHub Pages**：apt 拼下载地址是
+> `ArchiveURI = REPO_URI + Filename`（`apt-pkg/indexfile.cc`），
+> `Filename` 只能是相对路径，绝对 URL 会被当普通字符串拼上去 ——
+> 所以索引和 deb 必须同源。而 git 单文件硬上限 100 MiB，本包 deb 约
+> 102 MiB，Pages 放不下。Release 单资产上限 2 GiB，且公开免认证下载
+> （302 → 签名 URL，apt 会跟随重定向）。
+>
+> 源就是那个固定 tag `repo` 的 Release：资产是
+> `Release` / `Packages` / `Packages.gz` / `*.deb`，每次发版用
+> `--clobber` 覆盖，所以源地址不变。**不要手动删那个 release。**
+
+---
+
 ## 快速开始
 
 ```sh
