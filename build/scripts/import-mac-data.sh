@@ -137,9 +137,11 @@ echo "附件数: $(find "$DATA/attachments" -type f 2>/dev/null | wc -l | tr -d 
 echo "技能数: $(find "$DATA/skills" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l | tr -d ' ')"
 echo
 echo "下一步：重启内核让会话列表重新扫描"
+echo
 echo "  dsh-ctl restart"
 echo
-echo "或者在 App 里：右上角菜单 → 内核 → 重启"
+echo "（App 界面没有重启按钮，只有加载页。要么用 dsh-ctl，"
+echo "  要么让 DSH 里的 agent 替你执行这条命令。）"
 echo
 echo "注意：会话会归在 Mac 的工作区分组名下（--Users-ipadbookpro-...），"
 echo "      能正常打开阅读，只是分组名是 Mac 的路径。"
