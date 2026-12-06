@@ -792,28 +792,52 @@ jobs:
           # Node 只应该在 Node 包里，dsh 包里不该有
           DEB_NODE=$(ls build/dist/com.twoyears.node_*.deb)
           DEB_DSH=$(ls build/dist/com.twoyears.dsh_*.deb)
+          TMPD=$(mktemp -d)
 
-          node_has() {
-            ar p "$1" "$(ar t "$1" | grep '^data\.tar\.')" | tar tf - 2>/dev/null \
-              | grep -c "$2" || true
+          # ⚠ 不要用 `ar p ... | tar tf -` 管道：tar 读完就关管道，
+          # ar 写剩余字节时收到 SIGPIPE，退出码非 0（真机上踩过一次，
+          # 这里又踩一次）。先落到临时文件再解。
+          extract_member() {
+            _deb="$1"; _pat="$2"; _out="$3"
+            _m=$(ar t "$_deb" | grep "$_pat" | head -1)
+            test -n "$_m" || return 1
+            ar p "$_deb" "$_m" > "$_out"
+          }
+
+          count_in_data() {
+            _deb="$1"; _pat="$2"
+            extract_member "$_deb" '^data\.tar\.' "$TMPD/d.tar" || return 1
+            tar tf "$TMPD/d.tar" 2>/dev/null | grep -c "$_pat" || true
           }
 
           echo "=== Node 包 ==="
-          test "$(node_has "$DEB_NODE" 'Applications/DSH.app/runtime/node$')" = "1" \
-            || { echo "❌ Node 包里没有 node"; exit 1; }
+          N=$(count_in_data "$DEB_NODE" 'Applications/DSH.app/runtime/node$')
+          echo "  runtime/node 条目: $N"
+          test "$N" = "1" || { echo "❌ Node 包里没有 node"; exit 1; }
           echo "  ✅ 含 node"
 
           echo "=== dsh 包 ==="
-          test "$(node_has "$DEB_DSH" 'Applications/DSH.app/runtime/node$')" = "0" \
-            || { echo "❌ dsh 包里还有 node（应该被拆走）"; exit 1; }
+          N=$(count_in_data "$DEB_DSH" 'Applications/DSH.app/runtime/node$')
+          echo "  runtime/node 条目: $N"
+          test "$N" = "0" || { echo "❌ dsh 包里还有 node（应该被拆走）"; exit 1; }
           echo "  ✅ 不含 node"
 
           # dsh 必须依赖 Node 包
-          CTL=$(TMPD=$(mktemp -d); ar p "$DEB_DSH" "$(ar t "$DEB_DSH" | grep '^control\.tar\.')" > "$TMPD/c.tar"; tar -xf "$TMPD/c.tar" -C "$TMPD" ./control 2>/dev/null; cat "$TMPD/control"; rm -rf "$TMPD")
-          echo "$CTL" | grep -E '^Depends:' | head -1
-          echo "$CTL" | grep -q 'com.twoyears.node' \
+          extract_member "$DEB_DSH" '^control\.tar\.' "$TMPD/c.tar" || { echo "❌ 取不到 control.tar"; exit 1; }
+          tar -xf "$TMPD/c.tar" -C "$TMPD" ./control 2>/dev/null || tar -xf "$TMPD/c.tar" -C "$TMPD" control 2>/dev/null || true
+          test -f "$TMPD/control" || { echo "❌ control 没解出来"; exit 1; }
+          grep -E '^Depends:' "$TMPD/control" | head -1
+          grep -q 'com.twoyears.node' "$TMPD/control" \
             || { echo "❌ dsh 的 Depends 里没有 com.twoyears.node"; exit 1; }
           echo "  ✅ Depends 含 com.twoyears.node"
+
+          # pnpm 本体必须在 dsh 包里（之前 CI 漏装，成了空壳）
+          N=$(count_in_data "$DEB_DSH" 'libexec/pnpm/bin/pnpm.cjs$')
+          echo "  libexec/pnpm/bin/pnpm.cjs 条目: $N"
+          test "$N" = "1" || { echo "❌ dsh 包里没有 pnpm 本体"; exit 1; }
+          echo "  ✅ 含 pnpm 本体"
+
+          rm -rf "$TMPD"
 
       - name: 断言 bash 依赖策略
         run: |
