@@ -45,6 +45,30 @@ import shutil
 import sys
 
 NODE_REL = 'var/jb/Applications/DSH.app/runtime/node'
+# PATH 上的 node 命令。真正的二进制必须在 App bundle 里（iOS 只允许 App
+# exec 自己 bundle 内的二进制），所以这里放一个 wrapper 转过去。
+NODE_CMD_REL = 'var/jb/usr/bin/node'
+
+# wrapper 而不是符号链接：链接在 bundle 被删/重装时会悬空，而且出问题时
+# 没法给一句人话提示。
+NODE_CMD = """#!/bin/sh
+# node —— Node.js 运行时（由 com.twoyears.node 提供）
+#
+# 真正的二进制在 DSH.app/runtime/node —— iOS 只允许 App exec **自己
+# bundle 内**的二进制，所以二进制必须在 bundle 里。这里是个 wrapper，
+# 让 `node` 出现在 PATH 上（agent 和用户都能直接跑）。
+#
+# 用 exec 而不是起子进程：信号和退出码直接透传。
+NODE=/var/jb/Applications/DSH.app/runtime/node
+
+if [ ! -x "$NODE" ]; then
+    echo "node: 找不到运行时（$NODE）" >&2
+    echo "      重装 com.twoyears.node 即可" >&2
+    exit 127
+fi
+
+exec "$NODE" "$@"
+"""
 
 NODE_CONTROL = """Package: com.twoyears.node
 Name: Node.js runtime (for DSH)
@@ -93,6 +117,9 @@ NODE="$JB/Applications/DSH.app/runtime/node"
 if [ -f "$NODE" ]; then
     chmod 755 "$NODE" 2>/dev/null || true
 fi
+# PATH 上的 wrapper（让 node 能直接跑）
+CMD="$JB/usr/bin/node"
+[ -f "$CMD" ] && chmod 755 "$CMD" 2>/dev/null || true
 
 exit 0
 """
@@ -172,6 +199,14 @@ def main():
     except OSError:
         pass
 
+    # ---- 1.5 PATH 上的 node 命令 ----
+    cmd = os.path.join(args.node_root, NODE_CMD_REL)
+    os.makedirs(os.path.dirname(cmd), exist_ok=True)
+    with open(cmd, 'w', encoding='utf-8') as f:
+        f.write(NODE_CMD)
+    os.chmod(cmd, 0o755)
+    print(f'  →    {cmd}（PATH 上的 node 命令）')
+
     # ---- 2. Node 包的 control / postinst ----
     installed_kb = max(1, size // 1024)
     write_control(os.path.join(args.node_root, 'DEBIAN', 'control'),
@@ -200,7 +235,7 @@ def main():
     print()
     print('✅ 拆分完成')
     print(f'   dsh 包:  {args.root}（不含 Node）')
-    print(f'   Node 包: {args.node_root}（仅 {NODE_REL}）')
+    print(f'   Node 包: {args.node_root}（{NODE_REL} + {NODE_CMD_REL}）')
     print()
     print('   注意：手动 dpkg -i 装 dsh 时如果不先装 Node 包，')
     print('   会因为 Depends 不满足而失败。用 Sileo 装（会自动补依赖），')

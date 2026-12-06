@@ -181,75 +181,13 @@ install -m 644 "$HERE/shims/ios-image-shim.mjs" "$JB/usr/lib/dsh/ios-image-shim.
 log "  已装 ios-image-shim.mjs（纯 JS 图片层）"
 
 # 3.4 入口 wrapper
-cat > "$JB/usr/bin/dsh" <<'WRAPPER'
-#!/bin/sh
-# dsh —— DeepSeek Harness 入口（rootless /var/jb）
+# 3.4 入口 wrapper
 #
-# 必须带 --expose-internals：纯 JS shim 靠它替代原生 addon
-# （node-addon-require-builtin 需要 require() Node 私有内部模块）。
-set -e
-JB=/var/jb
-D="$JB/usr/lib/dsh"
-NODE="${DSH_NODE:-$D/bin/node}"
-BIN="$D/node_modules/@deepseek-ai/dsh/lib/bin.js"
-ENVF="$JB/etc/dsh/dsh.env"
-
-[ -f "$ENVF" ] && . "$ENVF"
-
-# 越狱态门禁：/var/jb 是符号链接，重启后 target 可能消失
-if [ ! -L "$JB" ] && [ ! -d "$JB" ]; then
-    echo "dsh: /var/jb 不存在，越狱未激活。" >&2
-    echo "     请打开 Dopamine 点一次 Jailbreak。" >&2
-    exit 78
-fi
-[ -x "$NODE" ] || { echo "dsh: node 运行时缺失：$NODE" >&2; exit 69; }
-[ -f "$BIN" ]  || { echo "dsh: dsh 主程序缺失：$BIN" >&2; exit 69; }
-
-export HOME="${HOME:-/var/mobile}"
-export DSH_HOME="${DSH_HOME:-$JB/var/mobile/.dsh}"
-export PATH="$JB/usr/bin:$JB/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-export NODE_PATH="$D/node_modules"
-export DSH_NODE="$NODE"
-
-mkdir -p "$DSH_HOME" 2>/dev/null || true
-
-# pnpm 相关目录落到 $DSH_HOME，避免写 root 属主目录
-PNPM_HOME="$DSH_HOME/pnpm";                  export PNPM_HOME
-XDG_DATA_HOME="$DSH_HOME/pnpm-data";         export XDG_DATA_HOME
-XDG_CACHE_HOME="$DSH_HOME/pnpm-cache";       export XDG_CACHE_HOME
-npm_config_cache="$DSH_HOME/npm-cache";      export npm_config_cache
-npm_config_store_dir="$DSH_HOME/pnpm/store"; export npm_config_store_dir
-for _d in "$PNPM_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" "$npm_config_cache"; do
-    mkdir -p "$_d" 2>/dev/null || true
-done
-
-# 图片 shim：iOS 无 sharp，用纯 JS 层替代（避免老对话 TRANSPORT）
-IMG_SHIM="$D/ios-image-shim.mjs"
-if [ -f "$IMG_SHIM" ]; then
-    DSH_NODE_FLAGS="$DSH_NODE_FLAGS --import $IMG_SHIM"
-    export DSH_NODE_FLAGS
-fi
-
-# 无参数 = 起 web profile，不开浏览器（iOS 无 xdg-open）
-if [ "$#" -eq 0 ]; then
-    set -- web --no-open --port "${DSH_WEB_PORT:-3080}"
-fi
-
-# 起 web 时把输出同时写入 $DSH_HOME/web.log，供 dsh-url 抓 token。
-# 不用 tee（会破坏 exec 的信号传递和退出码），直接追加重定向。
-case "$1" in
-    web)
-        LOG="$DSH_HOME/web.log"
-        mkdir -p "$DSH_HOME" 2>/dev/null || true
-        exec "$NODE" $DSH_NODE_FLAGS --expose-internals "$BIN" "$@" \
-            >>"$LOG" 2>&1
-        ;;
-    *)
-        exec "$NODE" $DSH_NODE_FLAGS --expose-internals "$BIN" "$@"
-        ;;
-esac
-WRAPPER
-chmod 755 "$JB/usr/bin/dsh"
+# wrapper 本身是 payload 静态文件（build/payload/var/jb/usr/bin/dsh），
+# CI 和本地构建都从那里来 —— 之前这里还另写了一份 heredoc，内容比
+# payload 那份**旧**（NODE 只回退到 $D/bin/node，而 node 早就挪进
+# App bundle 了），等于本地构建悄悄降级。现在只有一处来源。
+log "  dsh wrapper 来自 payload"
 
 # 3.5 pnpm wrapper
 #

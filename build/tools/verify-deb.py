@@ -43,6 +43,8 @@ REQUIRED_FILES = [
 # Node 包（com.twoyears.node）的必需文件 —— 只有这一个。
 REQUIRED_FILES_NODE = [
     "var/jb/Applications/DSH.app/runtime/node",
+    # PATH 上的 node 命令（wrapper，转给 bundle 里的真身）
+    "var/jb/usr/bin/node",
 ]
 
 EXECUTABLES = [
@@ -53,6 +55,7 @@ EXECUTABLES = [
 
 EXECUTABLES_NODE = [
     "var/jb/Applications/DSH.app/runtime/node",
+    "var/jb/usr/bin/node",
 ]
 
 # GUI 相关（可选，缺了只警告）

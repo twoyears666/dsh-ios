@@ -28,7 +28,9 @@
 - `git`
 - `rg`（ripgrep）
 - 标准 POSIX 工具（`ls`、`grep`、`sed`、`awk`、`find`、`tar`、`gzip`、`xz` 等）
-- `node`（24.19.0，在 `/var/jb/usr/lib/dsh/bin/node`）
+- `node`（24.19.0，**直接在 PATH 上** —— 直接跑 `node script.js` 就行）
+  真身是 `/var/jb/Applications/DSH.app/runtime/node`，PATH 上那个是 wrapper。
+  由独立包 `com.twoyears.node` 提供（`com.twoyears.dsh` 依赖它）。
 - **`apt`**（2.9.4，Procursus 提供，rootless 下在 `/var/jb/usr/bin/apt`）
 - `dpkg`、`Sileo`（图形包管理器）
 

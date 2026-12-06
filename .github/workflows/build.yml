@@ -62,7 +62,7 @@ jobs:
           if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
             PKGVER="${GITHUB_REF_NAME#v}"     # 打 tag 时 tag 就是权威
           else
-            PKGVER="1.0.6"
+            PKGVER="1.0.7"
           fi
           echo "kernel=$KERNEL" >> "$GITHUB_OUTPUT"
           echo "pkgver=$PKGVER"  >> "$GITHUB_OUTPUT"
@@ -847,16 +847,20 @@ jobs:
                   fail = 1
 
           NODE = 'var/jb/Applications/DSH.app/runtime/node'
+          NODECMD = 'var/jb/usr/bin/node'
           PNPM = 'var/jb/usr/lib/dsh/libexec/pnpm/bin/pnpm.cjs'
 
           print('=== Node 包 ===')
           nm = data_members(node_deb)
           check('含 runtime/node', sum(1 for n in nm if n.lstrip('./') == NODE), 1)
+          # PATH 上的 node 命令（wrapper）—— 没有它 agent 跑不了 `node`
+          check('含 usr/bin/node', sum(1 for n in nm if n.lstrip('./') == NODECMD), 1)
           print(f'  条目总数: {len(nm)}')
 
           print('=== dsh 包 ===')
           dm = data_members(dsh_deb)
           check('不含 runtime/node', sum(1 for n in dm if n.lstrip('./') == NODE), 0)
+          check('不含 usr/bin/node', sum(1 for n in dm if n.lstrip('./') == NODECMD), 0)
           check('含 pnpm 本体', sum(1 for n in dm if n.lstrip('./') == PNPM), 1)
           print(f'  条目总数: {len(dm)}')
 
@@ -899,16 +903,6 @@ jobs:
         with:
           files: build/dist/*.deb
           generate_release_notes: true
-
-      # 越狱源不在这里发布 —— 见独立仓库 twoyears666/dsh-repo。
-      #
-      # 那个仓库的 publish.yml 每天（或手动）从本仓库的 `latest` release
-      # 拉 deb，生成标准 dists/ 布局，发到 GitHub Pages：
-      #   https://twoyears666.github.io/dsh-repo/
-      #
-      # 为什么不用「固定 tag 的 Release 当仓库根」：Sileo 识别不了 ——
-      # release asset 会 302 跳到 release-assets.githubusercontent.com，
-      # 且带 Content-Disposition: attachment，加源时探测拿不到元数据。
 
       # 滚动发布前先删掉上一轮留下的 deb。
       # 不删的话 latest 里会同时挂着新旧两个 deb，

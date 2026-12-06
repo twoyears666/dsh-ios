@@ -8,63 +8,30 @@
 
 ## 安装
 
-**方式一：越狱源（推荐，可随源更新）**
+从 [Releases](https://github.com/twoyears666/dsh-ios/releases) 下载 deb，
+用 Sileo / Filza 安装。
 
-在 Sileo / Zebra 里添加源：
+**两个包，顺序不能反**：
 
-```
-https://twoyears666.github.io/twoyears-repo/
-```
+| 顺序 | 包 | 说明 |
+|---|---|---|
+| 1 | `com.twoyears.node_24.19.0_*.deb` | Node.js 运行时（约 15 MiB） |
+| 2 | `com.twoyears.dsh_*_*.deb` | dsh 本体（约 90 MiB） |
 
-源未签名，Sileo 会提示风险，需要选择信任。
+`com.twoyears.dsh` 的 `Depends` 里有 `com.twoyears.node`，先装 node
+再装 dsh；反过来 dpkg 会因为依赖不满足而失败（并可能留下半配置状态）。
 
-源在独立仓库 [twoyears-repo](https://github.com/twoyears666/twoyears-repo)，
-由 GitHub Pages 托管。本仓库只负责出 deb，源仓库每天拉一次最新 deb
-重新发布。
+### 为什么拆成两个包
 
-站点同时提供两种索引布局（`dists/stable/` 和根下 flat）—— 不同客户端
-加源时先试的探测路径不一样，只给一种会有客户端 404 放弃。
+Node 二进制约 79 MiB 且几乎不变，dsh 本体（node_modules + Gecko）才是
+常变的部分。拆开之后升级 dsh 不用重下 Node，Node 也会作为 `Depends`
+出现在 Sileo 里。
 
-这是 twoyears 的**总集源** —— 一个地址聚合多个项目的包。目前包含：
+**只会拆这两个** —— 不再继续细分。
 
-| 包 | 说明 |
-|---|---|
-| `com.twoyears.dsh` | dsh 本体（App + Gecko + node_modules） |
-| `com.twoyears.node` | Node.js 24.19.0 运行时，**dsh 的必需依赖** |
-
-### 为什么 Node 是单独的包
-
-Node 二进制约 79 MiB 且几乎不变，而 dsh 本体（node_modules + Gecko）
-才是经常变的部分。拆开之后升级 dsh 不用重下 Node，而且 Node 会作为
-`Depends` 出现在 Sileo 里，用户能看到它为什么被装。
-
-Node 仍然装在 `DSH.app/runtime/node` —— iOS 只允许 App 执行**自己
-bundle 内**的二进制，这个路径没法挪。两个包共享 `DSH.app` 目录，
-但只有 Node 包拥有 `runtime/node` 这个文件，所以不冲突。
-
-> 手动 `dpkg -i` 装 dsh 时如果不先装 Node 包，会因 Depends 不满足而
-> 失败。用 Sileo 装（自动补依赖），或先装
-> `com.twoyears.node_*.deb`。
-
-**加新项目**：改 twoyears-repo 的 `publish.yml` 里「取上游 deb」那步，
-多拉一个源。要求那个项目的 deb < 100 MiB（Pages 的 git 限制）。
-
-索引生成脚本是 `build/scripts/make-apt-repo.py`（本仓库维护），
-twoyears-repo 每次构建时从这里的 `main` 拉过去用 —— **单一来源**，不复制。
-
-**方式二：直接下载 deb**
-
-从 [Releases](https://github.com/twoyears666/dsh-ios/releases) 拿
-`com.twoyears.dsh_*_iphoneos-arm64.deb`，用 Sileo / Filza 安装。
-
-> **为什么用 Pages 而不是 Release 资产**：最早试过「固定 tag 的 Release
-> 当仓库根」（flat 布局 `deb URL ./`），**Sileo 识别不了** —— release
-> asset 会 302 跳到 `release-assets.githubusercontent.com`，且带
-> `Content-Disposition: attachment`，加源时的元数据探测拿不到东西。
->
-> Pages 直接返回文件、content-type 正常、还能放 `index.html`。
-> 代价是 git 单文件 100 MiB 上限 —— 这正是把 Node 拆成独立包的原因：
-> 拆完 dsh 是 90 MiB、node 是 15 MiB，都在限制之下。
+> Node 仍然装在 `DSH.app/runtime/node`：iOS 只允许 App 执行**自己
+> bundle 内**的二进制，这个路径没法挪。两个包共享 `DSH.app` 目录，
+> 但只有 Node 包拥有 `runtime/node` 这个文件，不冲突。
 
 ---
 

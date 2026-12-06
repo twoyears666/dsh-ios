@@ -56,7 +56,11 @@ extern char **environ;
     [s appendFormat:@"  bundle=%s\n", [[[NSBundle mainBundle] bundlePath] fileSystemRepresentation]];
     [s appendFormat:@"  /bin/launchctl 可执行=%d\n", access("/bin/launchctl", X_OK) == 0 ? 1 : 0];
 
-    for (NSString *rel in @[@"usr/bin/dsh", @"usr/bin/dsh-ctl", @"usr/lib/dsh/bin/node"]) {
+    // node 现在在 App bundle 里（由 com.twoyears.node 包提供），
+    // 同时 /usr/bin/node 是它的 wrapper —— 两个都探一下。
+    for (NSString *rel in @[@"usr/bin/dsh", @"usr/bin/dsh-ctl",
+                            @"usr/bin/node",
+                            @"Applications/DSH.app/runtime/node"]) {
         [s appendFormat:@"  %@:\n", rel];
         [self resolveJailbreakPath:rel diagnostics:s];
     }
