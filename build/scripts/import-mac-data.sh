@@ -95,25 +95,70 @@ echo
 # 必须在动数据之前。理由见文件头注释。
 
 echo "停止旧内核…"
-if pgrep -f "$KERNEL_ARGV" >/dev/null 2>&1 || pgrep -f "$LAUNCHER_ARGV" >/dev/null 2>&1; then
-    pkill -f "$KERNEL_ARGV" 2>/dev/null || true
-    pkill -f "$LAUNCHER_ARGV" 2>/dev/null || true
+#
+# 不能用 pgrep/pkill：设备上不一定装了 procps，命令不存在时
+# `pkill ... || true` 会把失败吞掉 —— 看起来「杀过了」其实没杀。
+# 之前就栽在这：脚本说停掉了，App 日志里却在「复用已有内核 1.0.0」，
+# 于是界面还是旧状态、数据看着像没导入。
+#
+# 改成 ps 列进程 + 命令行匹配，纯 shell 解析。杀之前二次核对命令行，
+# 绝不对 pidfile 里的裸 PID 发信号（那个 PID 可能过期，会误伤系统进程）。
+
+list_procs() {
+    ps ax 2>/dev/null && return 0
+    ps -A 2>/dev/null && return 0
+    ps -e 2>/dev/null && return 0
+    ps 2>/dev/null && return 0
+    return 1
+}
+
+if ! list_procs >/dev/null 2>&1; then
+    echo "  ⚠ 没有可用的 ps，无法停内核"
+    echo "    请手动重启设备后再打开 App"
+else
+    KPIDS=$(list_procs 2>/dev/null | grep -F "$KERNEL_ARGV" | grep -v grep | awk '{print $1}')
+    LPIDS=$(list_procs 2>/dev/null | grep -F "$LAUNCHER_ARGV" | grep -v grep | awk '{print $1}')
+    KILLED=0
+    for p in $KPIDS $LPIDS; do
+        [ -n "$p" ] || continue
+        LINE=$(list_procs 2>/dev/null | awk -v pid="$p" '$1 == pid { print; exit }')
+        case "$LINE" in
+            *"$KERNEL_ARGV"*|*"$LAUNCHER_ARGV"*)
+                kill -TERM "$p" 2>/dev/null && KILLED=$((KILLED + 1))
+                ;;
+        esac
+    done
+
+    # 等端口释放
     i=0
-    while [ $i -lt 25 ]; do
+    while [ $i -lt 30 ]; do
         nc -z 127.0.0.1 3080 2>/dev/null || break
         i=$((i + 1))
         sleep 0.2
     done
-    rm -f "$ROOT/config/kernel.pid" 2>/dev/null || true
+
+    # 还在就上 KILL
+    STILL=$(list_procs 2>/dev/null | grep -F "$KERNEL_ARGV" | grep -v grep | awk '{print $1}')
+    for p in $STILL; do
+        [ -n "$p" ] || continue
+        LINE=$(list_procs 2>/dev/null | awk -v pid="$p" '$1 == pid { print; exit }')
+        case "$LINE" in
+            *"$KERNEL_ARGV"*) kill -9 "$p" 2>/dev/null && KILLED=$((KILLED + 1)) ;;
+        esac
+    done
+
+    rm -f "$ROOT/config/kernel.pid" 2>/dev/null
+
     if nc -z 127.0.0.1 3080 2>/dev/null; then
-        echo "  ⚠ 端口 3080 仍在监听，可能有残留进程"
-        echo "    可以继续，但导入后务必确认 App 里是新数据"
+        echo "  ⚠ 端口 3080 仍在监听，可能没杀干净"
+        echo "    跑一下 dsh-restart-kernel.sh，或重启设备"
+    elif [ "$KILLED" -gt 0 ]; then
+        echo "  ✅ 已停止 $KILLED 个进程，端口已释放"
     else
-        echo "  ✅ 旧内核已停止"
+        echo "  内核本来就没在跑"
     fi
-else
-    echo "  旧内核没在跑，跳过"
 fi
+
 echo
 
 # ---------------------------------------------------------------- 覆盖

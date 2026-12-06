@@ -28,12 +28,17 @@ else
     echo "端口 3080: 没监听（内核没起来）"
 fi
 
-if pgrep -f 'dsh/lib/bin.js' >/dev/null 2>&1; then
+# 不用 pgrep：设备上不一定有 procps，命令不存在时会误报「没有」
+PROCS=$(ps ax 2>/dev/null || ps -A 2>/dev/null || ps -e 2>/dev/null || ps 2>/dev/null)
+KP=$(echo "$PROCS" | grep -F 'dsh/lib/bin.js' | grep -v grep | awk '{print $1}')
+if [ -n "$KP" ]; then
     echo "内核进程: 有"
-    pgrep -f 'dsh/lib/bin.js' | head -3 | sed 's/^/  pid /'
+    echo "$KP" | head -3 | sed 's/^/  pid /'
 else
     echo "内核进程: 没有"
 fi
+echo "pidfile: $(cat "$ROOT/config/kernel.pid" 2>/dev/null || echo '不存在')"
+echo "启动器进程: $(echo "$PROCS" | grep -F 'usr/bin/dsh web' | grep -v grep | wc -l | tr -d ' ') 个"
 
 echo "已装版本: $(cat /var/jb/usr/lib/dsh/VERSION 2>/dev/null || echo 取不到)"
 echo
