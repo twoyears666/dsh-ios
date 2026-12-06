@@ -22,6 +22,11 @@ on:
         description: 'DSH 版本'
         required: false
         default: '0.2.2-rc.5'
+      publish_repo:
+        description: '同时更新越狱源（发布到固定 tag repo）'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -773,6 +778,75 @@ jobs:
         with:
           files: build/dist/*.deb
           generate_release_notes: true
+
+      # ----------------------------------------------------------------------
+      # 越狱源（apt 仓库）
+      #
+      # 为什么用「固定 tag 的 Release」而不是 GitHub Pages：
+      #
+      # apt 拼下载地址是 ArchiveURI(File) = REPO_URI + URIEncode(File)
+      # （apt-pkg/indexfile.cc），所以 Packages 里的 Filename **只能是相对
+      # 路径**，绝对 URL 会被当成普通字符串拼上去。这就排除了
+      # 「索引放 Pages、deb 放 Release」的常见做法。
+      #
+      # 而索引和 deb 必须同源，Pages 又不行：git 单文件硬上限 100 MiB，
+      # 本包 deb 约 102 MiB。Release 单资产上限 2 GiB，且公开可免认证
+      # 下载（302 → 签名 URL），apt 会跟随重定向。
+      #
+      # 所以把 Release 当仓库根，用固定 tag `repo` + --clobber 覆盖，
+      # 保证源地址稳定：
+      #   https://github.com/OWNER/REPO/releases/download/repo/
+      #
+      # 触发条件：打 tag 发版时自动；或手动 dispatch 勾上 publish_repo。
+      # 不跟随 main 滚动 —— 源应该是「正式版」，不是每次提交。
+      # ----------------------------------------------------------------------
+      - name: 生成 apt 仓库索引
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.publish_repo
+        run: |
+          python3 build/scripts/make-apt-repo.py \
+            --out build/apt-repo --no-copy \
+            --base-url "https://github.com/${{ github.repository }}/releases/download/repo" \
+            build/dist/*.deb
+          echo "--- Packages ---"
+          cat build/apt-repo/Packages
+          echo "--- Release ---"
+          cat build/apt-repo/Release
+
+      - name: 发布到越狱源（tag repo）
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.publish_repo
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          REPO="${{ github.repository }}"
+          BASE="https://github.com/${REPO}/releases/download/repo/"
+
+          if ! gh release view repo --repo "$REPO" >/dev/null 2>&1; then
+            # 用 --notes-file 而不是 --notes：多行说明里带反引号和空行，
+            # 内联到 shell 引号里很容易出转义问题。
+            cat > /tmp/repo-notes.md <<NOTES
+          DeepSeek Harness 的 apt 仓库（越狱源）。
+
+          在 Sileo / Zebra 里添加源：
+
+              ${BASE}
+
+          这个 release 的资产就是仓库本体：
+          Release / Packages / Packages.gz / *.deb
+
+          每次发版用 --clobber 覆盖同名资产，所以源地址保持不变。
+          **不要手动删除这个 release** —— 删了源就 404。
+          NOTES
+            gh release create repo --repo "$REPO" \
+              --title "apt 源（越狱源）" \
+              --notes-file /tmp/repo-notes.md
+          fi
+
+          gh release upload repo --repo "$REPO" --clobber \
+            build/dist/*.deb \
+            build/apt-repo/Release \
+            build/apt-repo/Packages \
+            build/apt-repo/Packages.gz
+          echo "✅ 已发布：$BASE"
 
       # 滚动发布前先删掉上一轮留下的 deb。
       # 不删的话 latest 里会同时挂着新旧两个 deb，
