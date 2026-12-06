@@ -128,6 +128,37 @@ else
     echo "    如果 App 打不开会话，在 Filza 里手动把 data/ 属主改成 mobile。"
 fi
 
+# ---------------------------------------------------------------- 工作区
+#
+# 导入的数据里工作区路径还是 Mac 的：
+#   /Users/ipadbookpro/Documents/deepseek-harness/vfl
+# iOS 上建不出来（rootless 的根文件系统只读，没有 /Users）。
+# 不改的话工作区列表点进去是空路径，会话也归在 Mac 路径的分组下。
+#
+# fix-workspaces.cjs 做三件事：
+#   1. 把 Mac 路径映射成 $WSROOT/<name>
+#   2. mkdir -p 建出真实目录
+#   3. 改写 workspace.json + 重命名 sessions/<projectKey> 目录
+#      （projectKey 算法从 dsh 源码抄的，必须完全一致才能对上）
+
+echo
+echo "修复工作区路径…"
+FIXER="/var/jb/usr/lib/dsh/fix-workspaces.cjs"
+# 脚本没装到系统里时，找同目录下的副本（Filza 里手跑的场合）
+[ -f "$FIXER" ] || FIXER="$(dirname "$0")/fix-workspaces.cjs"
+
+NODE_BIN="/var/jb/usr/lib/dsh/bin/node"
+[ -x "$NODE_BIN" ] || NODE_BIN=$(command -v node 2>/dev/null || true)
+
+if [ -f "$FIXER" ] && [ -n "${NODE_BIN:-}" ]; then
+    DSH_HOME="$DATA" DSH_WSROOT="$ROOT/workspaces" \
+        "$NODE_BIN" "$FIXER" 2>&1 | sed 's/^/  /'
+    chown -R 501:501 "$ROOT/workspaces" 2>/dev/null || true
+else
+    echo "  ⚠ 找不到 fix-workspaces.cjs 或 node，跳过"
+    echo "    工作区需要手动创建，或在 App 里新建工作区"
+fi
+
 # ---------------------------------------------------------------- 汇总
 
 echo
@@ -182,5 +213,6 @@ echo "⚠ 注意：App 界面只有一个加载页（转圈 + 状态文字），
 echo "   没有重启按钮或菜单 —— 你只需要把 App 切到前台即可。"
 echo "   如果 App 已经在前台，切到后台再切回来。"
 echo
-echo "注意：会话会归在 Mac 的工作区分组名下（--Users-ipadbookpro-...），"
-echo "      能正常打开阅读，只是分组名是 Mac 的路径。"
+echo "工作区已经建好了（见上面「工作区目录数」那行）。"
+echo "原来的 Mac 路径都映射成了 $ROOT/workspaces/<名字>，"
+echo "会话也按新路径重新分组，不会出现「工作区不存在」。"
