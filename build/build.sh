@@ -154,14 +154,6 @@ fi
 install -m 644 "$HERE/shims/ios-image-shim.mjs" "$JB/usr/lib/dsh/ios-image-shim.mjs"
 log "  已装 ios-image-shim.mjs（纯 JS 图片层）"
 
-# 3.4b 数据导出（备份 / 换设备 / 交给别的移植版）
-#
-# 默认只打包 data/ + config/（跳过可重建的 cache/），
-# 可选 --with-workspaces / --with-logs。
-# --plain-sessions 把 zstd 会话解压成明文，给只认明文的移植版。
-install -m 755 "$HERE/payload/var/jb/usr/lib/dsh/dsh-export" "$JB/usr/lib/dsh/dsh-export"
-log "  已装 dsh-export（数据导出）"
-
 # 3.4 入口 wrapper
 cat > "$JB/usr/bin/dsh" <<'WRAPPER'
 #!/bin/sh

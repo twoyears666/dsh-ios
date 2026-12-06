@@ -156,26 +156,6 @@ dsh-ctl disable     # 关闭保活（不阻止手动启动）
 App 里也有触控入口：右上角菜单 → 内核 → 启动/停止/重启/保活开关。
 加载界面还有个「后台保活」开关。
 
-## 数据导出
-
-用户想「把数据全部导出来」（备份 / 换设备 / 交给别人）时，用 `dsh-export`：
-
-```sh
-dsh-export --list                    # 先看会打包什么
-dsh-export                           # 导出到 /var/mobile/Media/dsh-export-<时间>.tar.gz
-dsh-export --out /var/mobile/Media/backup.tar.gz
-dsh-export --with-workspaces         # 连工作区一起（可能很大）
-dsh-export --plain-sessions          # 会话解压成明文（给只认明文的移植版）
-```
-
-默认打包 `data/` + `config/`，**跳过 `cache/`**（可重建，可能几百 MB）。
-
-`--plain-sessions` 的用途：本版会话是 `session.vN.jsonl.zstd`，而
-dsh 读取端只认配置里那一种后缀 —— 别的移植版如果配的是 `none`，
-拿到 zstd 文件会当它不存在。导出前加这个开关就能给对方直接读。
-
-归档里有 `MANIFEST.txt` 记录版本、时间和恢复步骤。
-
 ## 调试
 
 - 日志：`/var/mobile/Media/deepseek-harness/logs/`

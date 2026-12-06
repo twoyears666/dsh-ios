@@ -62,7 +62,7 @@ jobs:
           if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
             PKGVER="${GITHUB_REF_NAME#v}"     # 打 tag 时 tag 就是权威
           else
-            PKGVER="1.0.0.1"
+            PKGVER="1.0.0"
           fi
           echo "kernel=$KERNEL" >> "$GITHUB_OUTPUT"
           echo "pkgver=$PKGVER"  >> "$GITHUB_OUTPUT"
@@ -351,10 +351,6 @@ jobs:
           install -m 755 build/work/dl/node24-ios "$JB/usr/lib/dsh/bin/node"
           cp -R build/work/npm/node_modules "$JB/usr/lib/dsh/"
           install -m 644 build/shims/ios-image-shim.mjs "$JB/usr/lib/dsh/ios-image-shim.mjs"
-
-          # 数据导出：默认打包 data/ + config/（跳过可重建的 cache/），
-          # --plain-sessions 可把 zstd 会话解压成明文给别的移植版。
-          install -m 755 build/payload/var/jb/usr/lib/dsh/dsh-export "$JB/usr/lib/dsh/dsh-export"
 
           # 版本戳：App / dsh-ctl 靠它判断「跑着的内核是不是当前装的版本」。
           # 没有这个文件时，旧内核占着端口根本发现不了。
@@ -652,7 +648,6 @@ jobs:
           for f in usr/bin/dsh usr/bin/dsh-doctor usr/bin/dsh-url \
                    Applications/DSH.app/runtime/node usr/lib/dsh/ios-image-shim.mjs \
                    usr/lib/dsh/tier.sh usr/lib/dsh/smoke.js usr/lib/dsh/fetch-shim.cjs \
-                   usr/lib/dsh/dsh-export \
                    Applications/DSH.app/entitlements.plist \
                    usr/lib/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js \
                    etc/dsh/dsh.env \
