@@ -682,7 +682,10 @@ DSH_TIER=nowasm dsh
 
 ### UI 全部 pending
 
-会话压缩格式不匹配：
+内核 stderr（`Media/deepseek-harness/logs/app-spawn.log`）里会明确写
+`pending (waiting for service: xxx)`，往上翻能看到第一个失败的插件。
+
+**原因一：会话压缩格式不匹配**
 
 ```
 session artifact ".../session.v4.jsonl" uses .jsonl,
@@ -691,6 +694,18 @@ but this backend is configured for compression "zstd"
 
 **自动处理**：`checkRootEncoding` 和 `findOppositeGenerationInDirectory` 已改成自适应，
 检测目录实际格式并切换。
+
+**原因二：会话日志 header 与所在目录不一致**
+
+```
+workspace: Error: corrupt session log "...": header id "..." and cwd identify "..."
+session-controller:    pending (waiting for service: workspaceRegistry)
+workspace-controller:  pending (waiting for service: workspaceRegistry)
+```
+
+`workspaceRegistry` 起不来 → 依赖它的控制器全部 pending → 界面空白，
+但**数据其实都在磁盘上**。校验规则和修法见
+[数据迁移文档](docs/DATA-MIGRATION.md) 的「坑 4」。
 
 ### App 连不上 / 显示未启动
 
@@ -772,6 +787,16 @@ build/
     ├── mkdeb.py            纯 Python deb 生成器
     └── verify-deb.py       deb 校验
 ```
+
+---
+
+## 文档
+
+- [docs/DATA-MIGRATION.md](docs/DATA-MIGRATION.md)
+  从另一个 dsh-ios 移植版导入会话/工作区数据。记录了三套路径校验
+  （目录名 / realpath / sessionIds）和 6 个「数据在磁盘上但界面空白」的坑。
+- [docs/DPKG-INCIDENTS.md](docs/DPKG-INCIDENTS.md)
+  两次把 dpkg 弄坏的完整复盘，以及维护者脚本的铁律。
 
 ---
 
