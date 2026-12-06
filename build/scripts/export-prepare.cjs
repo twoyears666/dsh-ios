@@ -272,7 +272,69 @@ for (const ws of Object.values(table)) {
 }
 console.log(`工作区目录: 预建 ${wsDirs} 个`);
 
-// ---------------------------------------------------------------- 6. 过滤注册表
+// ---------------------------------------------------------------- 6. 复制 storages
+
+// ⚠ 不能只写 workspace.json：storages/ 下还有 session_projcache/
+// （每个会话一个 json，缓存 turn 边界等投影）。之前漏掉它，
+// 会话列表可能因为缺缓存而显示不出来。
+const SRC_STORAGES = path.join(SRC, 'storages');
+const DST_STORAGES = path.join(STAGE, 'storages');
+
+if (fs.existsSync(SRC_STORAGES)) {
+  fs.cpSync(SRC_STORAGES, DST_STORAGES, {
+    recursive: true,
+    filter: (p) => !p.endsWith('workspace.json'),   // 稍后自己写过滤版
+  });
+}
+
+// projcache 里每个会话都记着创建时的 cwd：
+//   record.identity.cwd = "/Users/ipadbookpro/.../vfl"
+// 不改的话，即使目录名和 workspace.json 都改好了，会话仍然认为
+// 自己在 Mac 路径下 —— 分组和显示都会对不上。
+let cwdFixed = 0;
+const PROJCACHE = path.join(DST_STORAGES, 'session_projcache', 'sessions');
+if (fs.existsSync(PROJCACHE)) {
+  for (const f of fs.readdirSync(PROJCACHE)) {
+    if (!f.endsWith('.json')) continue;
+    const fp = path.join(PROJCACHE, f);
+    try {
+      const j = JSON.parse(fs.readFileSync(fp, 'utf8'));
+      const rec = j && j.record;
+      if (!rec) continue;
+      let changed = false;
+
+      // 只改**结构性的路径字段**，不碰对话内容。
+      //
+      // projcache 里还有 prompt / titleInput 之类的文本，里面也会出现
+      // /Users/... 的路径 —— 那是用户说的话，改了就是篡改对话记录。
+      // 所以按字段名精确改，不做全文替换。
+      const fix = (obj, key) => {
+        if (!obj || typeof obj[key] !== 'string' || obj[key].length === 0) return;
+        const mapped = mapPath(obj[key]);
+        if (mapped !== obj[key]) { obj[key] = mapped; changed = true; }
+      };
+
+      fix(rec.identity, 'cwd');
+      if (rec.rows) {
+        // 注意每个字段的层级不一样：
+        //   workingDirectory = { ver, seq, val: "/path" }      → 改 .val
+        //   forgeWorktree    = { ver, seq, val: { cwd: "/p" } } → 改 .val.cwd
+        fix(rec.rows.workingDirectory, 'val');
+        fix(rec.rows.forgeWorktree && rec.rows.forgeWorktree.val, 'cwd');
+      }
+
+      if (changed) {
+        fs.writeFileSync(fp, JSON.stringify(j));
+        cwdFixed++;
+      }
+    } catch (e) {
+      // 单个缓存坏了不该让整个导出失败
+    }
+  }
+}
+console.log(`projcache: 复制完成，改写 ${cwdFixed} 个会话的路径字段`);
+
+// ---------------------------------------------------------------- 7. 过滤注册表
 
 if (doc) {
   if (doc.global) {

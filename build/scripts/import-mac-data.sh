@@ -6,48 +6,36 @@
 # 前提：dsh-mac-export.tar.gz 已经放到
 #       /var/mobile/Media/deepseek-harness/ 下
 #
-# ## 这个脚本做什么
+# ## 顺序很重要：先杀内核，再动文件
 #
-# 1. 找到压缩包并检查内容
-# 2. 备份现有 data/（改名，不删除）
-# 3. 解压到临时目录，再按位置摆放：
-#      sessions/ storages/ skills/ attachments/  → data/
-#      workspaces/                               → workspaces/
-# 4. 清理 Mac 的会话锁
-# 5. 修正属主为 501:501
-# 6. 安全地停掉旧内核
+# 内核把 workspace.json 之类缓存在内存里。如果内核还活着就替换
+# 数据文件，它可能在退出时把内存里的旧状态写回去，覆盖掉刚导入的
+# 内容 —— 表现就是「导入了但没生效」。
+#
+# 所以第一步就把内核停掉，之后才碰数据。
 #
 # ## 为什么不需要 node
 #
 # 工作区路径改写、projectKey 重算这些「算」的活，已经在 Mac 上由
-# export-prepare.cjs 做完了 —— 压缩包里的 sessions/ 目录名和
-# workspace.json 里的路径**已经是 iPad 的样子**。
-# 设备端只负责解压，所以不需要 node。
-#
-# （之前那版要在设备上跑 node，但设备上的 node 在
-#   /var/jb/Applications/DSH.app/runtime/node，不在 PATH 里，
-#   脚本找不到就跳过修复 —— 于是「工作区不存在」。）
+# export-prepare.cjs 做完了 —— 压缩包里的 sessions/ 目录名、
+# workspace.json 的路径、projcache 里的 cwd 全是 iPad 的样子。
+# 设备端只负责解压和摆放。
 #
 # ## 安全
 #
-# · 不删除任何现有数据，只改名备份
-# · 全程有输出，出错能看到
-# · 幂等：重复跑会先备份再覆盖
+# · 直接覆盖 data/ 和 workspaces/，不产生 data-backup-xxx
+#   导入的目的就是替换成 Mac 的数据，留旧数据只会混在一起
+# · 杀进程按 argv 模式匹配，绝不对 pidfile 里的裸 PID 发信号
 
 set -u
-
-# 参数：--no-backup 跳过备份（全新安装时用不上，省得留目录）
-NO_BACKUP=0
-for a in "$@"; do
-    case "$a" in
-        --no-backup) NO_BACKUP=1 ;;
-    esac
-done
 
 ROOT=/var/mobile/Media/deepseek-harness
 DATA="$ROOT/data"
 WS="$ROOT/workspaces"
 TARBALL="$ROOT/dsh-mac-export.tar.gz"
+
+KERNEL_ARGV="/var/jb/usr/lib/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js"
+LAUNCHER_ARGV="/var/jb/usr/bin/dsh web"
 
 echo "=== 导入 Mac 的 DSH 数据 ==="
 echo
@@ -65,8 +53,6 @@ if [ ! -f "$TARBALL" ]; then
     echo
     echo "请先把它放到："
     echo "  $ROOT/"
-    echo
-    echo "然后重新运行本脚本。"
     exit 1
 fi
 
@@ -79,72 +65,69 @@ echo
 echo "检查归档内容…"
 CONTENT=$(tar tzf "$TARBALL" 2>/dev/null | sed 's|^\./||' | cut -d/ -f1 | sort -u)
 if [ -z "$CONTENT" ]; then
-    echo "❌ 压缩包读不了（可能损坏或不完整）"
+    echo "❌ 压缩包读不了（损坏或不完整）"
     exit 1
 fi
 echo "$CONTENT" | sed 's/^/  /'
 
-# 拒绝带配置的包（防止误用旧版本导出）
 if echo "$CONTENT" | grep -qx 'profiles'; then
     echo
-    echo "⚠ 归档里含 profiles/（provider / API key 配置）。"
-    echo "  按设计不应该出现。为安全起见中止。"
+    echo "⚠ 归档里含 profiles/（provider / API key 配置），为安全起见中止。"
     exit 1
 fi
 
-# 没有 workspaces/ 说明是用旧版导出的 —— 那种包里的路径还是 Mac 的，
-# 导入后必然「工作区不存在」。提前拦住，别让用户白跑一趟。
+# 没有 workspaces/ 说明是旧版导出的 —— 那种包里的路径还是 Mac 的，
+# 导入后必然「工作区不存在」。提前拦住。
 if ! echo "$CONTENT" | grep -qx 'workspaces'; then
     echo
     echo "⚠ 这个包是旧版本导出的（没有 workspaces/ 目录）。"
     echo "  里面的工作区路径还是 Mac 的，导入后会「工作区不存在」。"
-    echo
     echo "  请用新版 export-mac-to-ipad.sh 重新导出。"
     exit 1
 fi
 
 echo
-echo "✅ 内容检查通过（无 profiles、含 workspaces）"
+echo "✅ 内容检查通过"
 echo
 
-# ---------------------------------------------------------------- 备份
+# ---------------------------------------------------------------- 先停内核
 #
-# 只在**真有文件**时才备份。
-#
-# 原来用 `[ -e "$DATA/$part" ]` 判断，但全新安装本来就会建出空的
-# data/sessions、data/storages 等目录 —— 于是每次导入都白备份一堆
-# 空目录，在 Media 下留个 data-backup-xxx，看着像装坏了。
-# 现在数实际文件，0 个就直接原地覆盖，目录保持「刚装完」的样子。
+# 必须在动数据之前。理由见文件头注释。
 
-# 数目录里的文件数（不存在算 0）
-count_files() {
-    [ -d "$1" ] || { echo 0; return; }
-    find "$1" -type f 2>/dev/null | wc -l | tr -d ' '
-}
-
-mkdir -p "$DATA" 2>/dev/null || true
-
-EXISTING=0
-for part in sessions storages skills attachments; do
-    EXISTING=$((EXISTING + $(count_files "$DATA/$part")))
-done
-
-if [ "${NO_BACKUP:-0}" = "1" ]; then
-    echo "现有数据 ${EXISTING} 个文件（--no-backup，直接覆盖）"
-elif [ "$EXISTING" -gt 0 ]; then
-    BAK="$ROOT/data-backup-$(date +%Y%m%d-%H%M%S)"
-    echo "现有数据有 ${EXISTING} 个文件，先备份到："
-    echo "  $BAK"
-    echo "  （确认没问题后可以删掉这个目录）"
-    mkdir -p "$BAK" 2>/dev/null
-    for part in sessions storages skills attachments; do
-        [ -e "$DATA/$part" ] || continue
-        mv "$DATA/$part" "$BAK/" 2>/dev/null && echo "  已移走 $part"
+echo "停止旧内核…"
+if pgrep -f "$KERNEL_ARGV" >/dev/null 2>&1 || pgrep -f "$LAUNCHER_ARGV" >/dev/null 2>&1; then
+    pkill -f "$KERNEL_ARGV" 2>/dev/null || true
+    pkill -f "$LAUNCHER_ARGV" 2>/dev/null || true
+    i=0
+    while [ $i -lt 25 ]; do
+        nc -z 127.0.0.1 3080 2>/dev/null || break
+        i=$((i + 1))
+        sleep 0.2
     done
+    rm -f "$ROOT/config/kernel.pid" 2>/dev/null || true
+    if nc -z 127.0.0.1 3080 2>/dev/null; then
+        echo "  ⚠ 端口 3080 仍在监听，可能有残留进程"
+        echo "    可以继续，但导入后务必确认 App 里是新数据"
+    else
+        echo "  ✅ 旧内核已停止"
+    fi
 else
-    echo "现有数据为空（全新安装），直接写入，不产生备份目录"
+    echo "  旧内核没在跑，跳过"
 fi
 echo
+
+# ---------------------------------------------------------------- 覆盖
+#
+# 直接覆盖，不做备份。
+#
+# 之前用 `[ -e "$DATA/$part" ]` 判断要不要备份，对空目录也成立 ——
+# 全新安装本来就有空的 sessions/storages，于是白留一个
+# data-backup-xxx，看着像装坏了。
+#
+# 现在干脆不备份：导入的目的就是替换成 Mac 的数据，
+# 留旧数据反而会和导入的混在一起。真要保底，先自己拷一份再跑。
+
+mkdir -p "$DATA" 2>/dev/null || true
 
 # ---------------------------------------------------------------- 解压
 
@@ -160,11 +143,14 @@ if ! tar xzf "$TARBALL" -C "$TMP" 2>/dev/null; then
     exit 1
 fi
 
-# 按位置摆放
 for part in sessions storages skills attachments; do
     [ -d "$TMP/$part" ] || continue
     rm -rf "$DATA/$part" 2>/dev/null
-    mv "$TMP/$part" "$DATA/$part" 2>/dev/null && echo "  → data/$part"
+    if mv "$TMP/$part" "$DATA/$part" 2>/dev/null; then
+        echo "  → data/$part"
+    else
+        echo "  ❌ 移动 $part 失败"
+    fi
 done
 
 if [ -d "$TMP/workspaces" ]; then
@@ -180,9 +166,7 @@ if [ -d "$TMP/workspaces" ]; then
     done
 fi
 
-# MANIFEST 收进 data/ 当隐藏文件，别在 Media 根下留垃圾
 [ -f "$TMP/MANIFEST.txt" ] && mv "$TMP/MANIFEST.txt" "$DATA/.import-manifest.txt" 2>/dev/null
-
 rm -rf "$TMP" 2>/dev/null
 echo "✅ 解压完成"
 echo
@@ -194,75 +178,81 @@ LOCKN=$(find "$DATA/sessions" -name 'session.lock' -type f 2>/dev/null | wc -l |
 find "$DATA/sessions" -name 'session.lock' -type f -delete 2>/dev/null
 echo "  删除 $LOCKN 个 .lock"
 
-# ---------------------------------------------------------------- 属主
-
 echo "修正属主…"
 if chown -R 501:501 "$DATA" "$WS" 2>/dev/null; then
     echo "  ✅ 已设为 501:501"
 else
-    echo "  ⚠ chown 失败（可能不是 root）。"
-    echo "    如果 App 打不开会话，在 Filza 里手动把 data/ 和 workspaces/"
-    echo "    的属主改成 mobile。"
+    echo "  ⚠ chown 失败（可能不是 root）"
 fi
+echo
 
-# ---------------------------------------------------------------- 汇总
+# ---------------------------------------------------------------- 自检
+#
+# 光说「完成」没用 —— 把磁盘上真实的状态打出来，出问题时一眼能看出
+# 是路径没对上、还是会话没落地。
+
+echo "=== 自检 ==="
+echo "会话目录: $(find "$DATA/sessions" -mindepth 2 -maxdepth 2 -type d 2>/dev/null | wc -l | tr -d ' ') 个"
+echo "工作区目录: $(find "$WS" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l | tr -d ' ') 个"
 
 echo
-echo "=== 完成 ==="
-echo "会话数:   $(find "$DATA/sessions" -mindepth 2 -maxdepth 2 -type d 2>/dev/null | wc -l | tr -d ' ')"
-echo "附件数:   $(find "$DATA/attachments" -type f 2>/dev/null | wc -l | tr -d ' ')"
-echo "技能数:   $(find "$DATA/skills" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l | tr -d ' ')"
-echo "工作区数: $(find "$WS" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l | tr -d ' ')"
+echo "会话分组（应该是 --var-mobile-... 开头）："
+if [ -d "$DATA/sessions" ]; then
+    for g in "$DATA/sessions"/*; do
+        [ -d "$g" ] || continue
+        n=$(find "$g" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l | tr -d ' ')
+        echo "  $(basename "$g")  ($n 个会话)"
+    done
+fi
+
+echo
+echo "工作区列表："
 if [ -d "$WS" ]; then
     for d in "$WS"/*; do
         [ -d "$d" ] && echo "  $(basename "$d")"
     done
 fi
 
-# ---------------------------------------------------------------- 停内核
-#
-# 为什么不是 dsh-ctl restart：
-#   cmd_start 在这台设备上**不能真正启动内核**（launchd 不会 spawn
-#   我们的 job），它只打印「请打开 DeepSeek Harness」并返回 1。
-#   而 cmd_stop 还会顺手关掉保活。
-#   所以 dsh-ctl restart = 停掉 + 起不来 + 保活被关，反而更糟。
-#
-# 正确做法：只杀内核进程，不动保活标记，然后让用户打开 App ——
-# App 的 startKernel 会 spawn 一个新内核，它启动时会重新扫描
-# data/sessions/，导入的会话就出现了。
-#
-# 杀进程用 argv 模式匹配（和 dsh-ctl 一致），**绝不对 pidfile 里的
-# 裸 PID 发信号** —— 那个 PID 可能过期，会误伤别的进程。
-# 之前装包时设备重启过一次，最可疑的就是裸 PID kill。
+# 检查 workspace.json 里的路径是不是 iPad 的
+if [ -f "$DATA/storages/workspace.json" ]; then
+    echo
+    if grep -q '/Users/' "$DATA/storages/workspace.json" 2>/dev/null; then
+        echo "⚠ workspace.json 里还有 Mac 路径（/Users/...）—— 这个包是旧的"
+        echo "  工作区会显示但点不进去。请用新版导出脚本重新导出。"
+    else
+        echo "✅ workspace.json 里的路径都是 iPad 的"
+    fi
+fi
 
-echo
-echo "停止旧内核…"
-KERNEL_ARGV="/var/jb/usr/lib/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js"
-LAUNCHER_ARGV="/var/jb/usr/bin/dsh web"
+# ---------------------------------------------------------------- 收尾
+#
+# 导入成功后把压缩包删掉，让 Media 下只剩 data/ 和 workspaces/，
+# 和正常安装的样子一致。
+#
+# 只在自检通过时才删 —— 万一 workspace.json 里还是 Mac 路径，
+# 说明这个包是旧的，留着包方便用户重新导。
 
-if pgrep -f "$KERNEL_ARGV" >/dev/null 2>&1 || pgrep -f "$LAUNCHER_ARGV" >/dev/null 2>&1; then
-    pkill -f "$KERNEL_ARGV" 2>/dev/null || true
-    pkill -f "$LAUNCHER_ARGV" 2>/dev/null || true
-    i=0
-    while [ $i -lt 20 ]; do
-        nc -z 127.0.0.1 3080 2>/dev/null || break
-        i=$((i + 1))
-        sleep 0.2
-    done
-    rm -f "$ROOT/config/kernel.pid" 2>/dev/null || true
-    echo "  ✅ 旧内核已停止"
+CLEAN_OK=1
+if [ -f "$DATA/storages/workspace.json" ]; then
+    grep -q '/Users/' "$DATA/storages/workspace.json" 2>/dev/null && CLEAN_OK=0
+fi
+SESSN=$(find "$DATA/sessions" -mindepth 2 -maxdepth 2 -type d 2>/dev/null | wc -l | tr -d ' ')
+[ "${SESSN:-0}" -gt 0 ] || CLEAN_OK=0
+
+if [ "$CLEAN_OK" = "1" ]; then
+    rm -f "$TARBALL" 2>/dev/null && echo
+    echo "已删除压缩包（$TARBALL）"
+    echo "Media 目录现在只剩 data/ 和 workspaces/"
 else
-    echo "  旧内核没在跑，跳过"
+    echo
+    echo "⚠ 自检没完全通过，保留压缩包不动（方便重新导入）"
 fi
 
 echo
 echo "=== 下一步：打开 DeepSeek Harness App ==="
 echo
-echo "App 启动时会自动拉起新内核，新内核会重新扫描会话目录，"
-echo "导入的会话就出现在列表里了。"
+echo "App 启动时会拉起新内核，新内核重新扫描会话目录，"
+echo "导入的会话就出现了。"
 echo
-echo "⚠ App 界面只有一个加载页（转圈 + 状态文字），没有重启按钮 ——"
-echo "   你只需要把 App 切到前台。如果已在前台，切到后台再切回来。"
-echo
-echo "工作区已经建好了（见上面「工作区数」那行），"
-echo "会话也按 iPad 路径分好组，不会出现「工作区不存在」。"
+echo "⚠ App 界面只有加载页（转圈 + 状态文字），没有重启按钮 ——"
+echo "   把 App 切到前台即可；已在前台就切后台再切回来。"
