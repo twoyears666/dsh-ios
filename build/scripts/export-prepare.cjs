@@ -1,0 +1,291 @@
+#!/usr/bin/env node
+/**
+ * export-prepare.cjs —— 导出前的全部预处理，让 iPad 端不需要 node。
+ *
+ * ## 为什么要在 Mac 上做
+ *
+ * 原本工作区修复是在 iPad 上跑 node 做的，但设备上的 node 在
+ * /var/jb/Applications/DSH.app/runtime/node，**不在 PATH 里**，
+ * 脚本很容易找不到。而导出这一步本来就在 Mac 上跑，node 现成可用。
+ *
+ * 所以把「算」的部分全部前移到这里，iPad 端只需要解压：
+ *
+ *   1. 剔除归档会话（archivedSessionIds）
+ *   2. 把 Mac 工作区路径改写成 iPad 路径
+ *   3. 把会话分组目录重命名成 iPad 路径对应的 projectKey
+ *   4. 给孤儿会话分组补建工作区
+ *   5. 在归档里预建空的 workspaces/<名字>/ 目录
+ *
+ * ## projectKey 必须完全一致
+ *
+ * 会话是按 projectKey(cwd) 分目录的。算法从 dsh 源码逐字抄：
+ *   非 [A-Za-z0-9._-] → ~XXXX（大写十六进制码位）
+ *   连续 / \ : 折叠成一个 -
+ *   包成 --<内容>--，去掉开头连字符，超长截到 251
+ *
+ * 用法：
+ *   node export-prepare.cjs <源 DSH_HOME> <暂存目录> [目标工作区根]
+ *
+ * 目标工作区根默认 /var/mobile/Media/deepseek-harness/workspaces
+ */
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+
+const SRC = process.argv[2];
+const STAGE = process.argv[3];
+const TARGET_WSROOT =
+  process.argv[4] || '/var/mobile/Media/deepseek-harness/workspaces';
+
+if (!SRC || !STAGE) {
+  console.error('用法: node export-prepare.cjs <源 DSH_HOME> <暂存目录> [目标工作区根]');
+  process.exit(2);
+}
+
+const SRC_SESSIONS = path.join(SRC, 'sessions');
+const SRC_STORAGE = path.join(SRC, 'storages', 'workspace.json');
+const DST_SESSIONS = path.join(STAGE, 'sessions');
+const DST_STORAGE = path.join(STAGE, 'storages', 'workspace.json');
+const DST_WS = path.join(STAGE, 'workspaces');
+
+// ---------------------------------------------------------------- projectKey
+
+/**
+ * 与 dsh 的 projectKey 完全一致。
+ * @param {string} cwd
+ * @returns {string}
+ */
+function projectKey(cwd) {
+  if (cwd.length === 0) throw new Error('cannot encode an empty project path');
+  let readable = '';
+  let separatorRun = false;
+  for (let i = 0; i < cwd.length; i++) {
+    const code = cwd.charCodeAt(i);
+    const ch = String.fromCharCode(code);
+    if (ch === '/' || ch === '\\' || ch === ':') {
+      if (!separatorRun) readable += '-';
+      separatorRun = true;
+    } else if (ch !== '~' && /^[A-Za-z0-9._-]$/.test(ch)) {
+      readable += ch;
+      separatorRun = false;
+    } else {
+      readable += '~' + code.toString(16).toUpperCase().padStart(4, '0');
+      separatorRun = false;
+    }
+  }
+  return `--${(readable.replace(/^-+/, '') || 'root').slice(0, 251)}--`;
+}
+
+/** encodeSegment：目录名就是它，用来还原 sessionId。 */
+function decodeSegment(seg) {
+  if (seg === '~002E') return '.';
+  if (seg === '~002E~002E') return '..';
+  return seg.replace(/~([0-9A-F]{4})/g, (_, h) =>
+    String.fromCharCode(parseInt(h, 16)));
+}
+
+// ---------------------------------------------------------------- 路径映射
+
+/**
+ * Mac 路径 → iPad 路径。
+ *   .../Documents/deepseek-harness/<name> → <WSROOT>/<name>
+ *   .../Downloads/<name>                  → <WSROOT>/downloads-<name>
+ */
+function mapPath(macPath) {
+  const norm = macPath.replace(/\\/g, '/');
+  const base = path.posix.basename(norm);
+  if (norm.startsWith('/var/mobile/') || norm.startsWith('/var/jb/')) return norm;
+  if (/\/Downloads\//.test(norm)) return path.posix.join(TARGET_WSROOT, 'downloads-' + base);
+  return path.posix.join(TARGET_WSROOT, base);
+}
+
+// ---------------------------------------------------------------- 读注册表
+
+let doc = null;
+if (fs.existsSync(SRC_STORAGE)) {
+  try {
+    doc = JSON.parse(fs.readFileSync(SRC_STORAGE, 'utf8'));
+  } catch (e) {
+    console.error(`⚠ workspace.json 解析失败: ${e.message}`);
+  }
+}
+
+const archived = new Set(
+  (doc && doc.global && Array.isArray(doc.global.archivedSessionIds))
+    ? doc.global.archivedSessionIds : []);
+
+console.log(`归档会话: ${archived.size} 个（不导出）`);
+
+const table = (doc && doc.tables && doc.tables.workspaces) || {};
+
+// ---------------------------------------------------------------- 1. 路径改写
+
+const renames = [];   // { id, from, to, newKey }
+for (const [id, ws] of Object.entries(table)) {
+  if (!ws || typeof ws !== 'object') continue;
+  const oldPath = ws.path || ws.directory;
+  if (typeof oldPath !== 'string' || oldPath.length === 0) continue;
+  const newPath = mapPath(oldPath);
+  if (newPath === oldPath) continue;
+  renames.push({ id, from: oldPath, to: newPath, newKey: projectKey(newPath) });
+  if (typeof ws.path === 'string') ws.path = newPath;
+  if (typeof ws.directory === 'string') ws.directory = newPath;
+}
+
+console.log(`工作区: 改写 ${renames.length} 个路径`);
+for (const r of renames) {
+  console.log(`  ${path.posix.basename(r.to)}  ←  ${r.from}`);
+}
+
+// ---------------------------------------------------------------- 2. 会话目录
+
+fs.mkdirSync(DST_SESSIONS, { recursive: true });
+
+// 旧 key → 新 key
+const keyMap = new Map();
+for (const r of renames) keyMap.set(projectKey(r.from), r.newKey);
+
+let copied = 0;
+let skippedArchived = 0;
+let bytes = 0;
+
+// 先把每个分组里的会话按「新 key」归类
+const groups = new Map();   // newKey -> [{ srcDir, sessionId }]
+
+if (fs.existsSync(SRC_SESSIONS)) {
+  for (const g of fs.readdirSync(SRC_SESSIONS, { withFileTypes: true })) {
+    if (!g.isDirectory()) continue;
+    const srcGroup = path.join(SRC_SESSIONS, g.name);
+    const newKey = keyMap.get(g.name) || g.name;   // 没映射的保持原名（稍后当孤儿处理）
+    let entries;
+    try {
+      entries = fs.readdirSync(srcGroup, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const sess of entries) {
+      if (!sess.isDirectory()) continue;
+      if (archived.has(sess.name)) {
+        skippedArchived++;
+        continue;
+      }
+      if (!groups.has(newKey)) groups.set(newKey, []);
+      groups.get(newKey).push({ srcDir: path.join(srcGroup, sess.name), sessionId: sess.name });
+    }
+  }
+}
+
+// ---------------------------------------------------------------- 3. 孤儿分组
+
+// 找出 key 不属于任何已知工作区的分组 —— 给它们补建工作区
+const knownKeys = new Set();
+for (const ws of Object.values(table)) {
+  const p = ws && (ws.path || ws.directory);
+  if (typeof p === 'string' && p.length > 0) {
+    try { knownKeys.add(projectKey(p)); } catch {}
+  }
+}
+
+const usedPaths = new Set(
+  Object.values(table).map((w) => w && (w.path || w.directory)).filter(Boolean));
+
+for (const key of Array.from(groups.keys())) {
+  if (knownKeys.has(key)) continue;
+
+  // 从旧 key 推个可读名字
+  const inner = key.replace(/^--/, '').replace(/--$/, '');
+  const segs = inner.split('-').filter(Boolean);
+  let base = segs.length > 0 ? decodeSegment(segs[segs.length - 1]) : 'orphan';
+  if (/Downloads/i.test(inner)) base = 'downloads-' + base;
+  if (!base) base = 'orphan';
+
+  let target = path.posix.join(TARGET_WSROOT, base);
+  let n = 2;
+  while (usedPaths.has(target)) {
+    target = path.posix.join(TARGET_WSROOT, `${base}-${n}`);
+    n++;
+  }
+  usedPaths.add(target);
+
+  const newKey = projectKey(target);
+  const sessionIds = groups.get(key).map((x) => x.sessionId);
+
+  // 把会话挪到新 key
+  groups.set(newKey, groups.get(key));
+  groups.delete(key);
+
+  const id = crypto.randomUUID();
+  const now = new Date().toISOString();
+  table[id] = {
+    path: target,
+    title: path.posix.basename(target),
+    sessionIds,
+    createdAt: now,
+    updatedAt: now,
+  };
+  if (doc.global && Array.isArray(doc.global.workspaceIds)) {
+    doc.global.workspaceIds.push(id);
+  }
+  console.log(`孤儿分组 → 补建工作区 ${path.posix.basename(target)}（${sessionIds.length} 个会话）`);
+}
+
+// ---------------------------------------------------------------- 4. 复制会话
+
+for (const [key, items] of groups) {
+  const dstGroup = path.join(DST_SESSIONS, key);
+  fs.mkdirSync(dstGroup, { recursive: true });
+  for (const it of items) {
+    const to = path.join(dstGroup, it.sessionId);
+    try {
+      fs.cpSync(it.srcDir, to, {
+        recursive: true,
+        filter: (p) => !p.endsWith('session.lock'),
+      });
+      for (const f of fs.readdirSync(to)) {
+        try { bytes += fs.statSync(path.join(to, f)).size; } catch {}
+      }
+      copied++;
+    } catch (e) {
+      console.error(`  ⚠ ${it.sessionId}: ${e.message}`);
+    }
+  }
+}
+
+console.log(`会话: 复制 ${copied} 个，跳过 ${skippedArchived} 个归档（${(bytes / 1048576).toFixed(1)} MB）`);
+
+// ---------------------------------------------------------------- 5. 预建工作区目录
+
+// 归档里带上空的 workspaces/<名字>/，导入时直接挪过去，
+// 设备端不需要任何计算。
+fs.mkdirSync(DST_WS, { recursive: true });
+let wsDirs = 0;
+for (const ws of Object.values(table)) {
+  const p = ws && (ws.path || ws.directory);
+  if (typeof p !== 'string' || p.length === 0) continue;
+  if (!p.startsWith(TARGET_WSROOT)) continue;
+  const name = path.posix.basename(p);
+  if (!name) continue;
+  fs.mkdirSync(path.join(DST_WS, name), { recursive: true });
+  wsDirs++;
+}
+console.log(`工作区目录: 预建 ${wsDirs} 个`);
+
+// ---------------------------------------------------------------- 6. 过滤注册表
+
+if (doc) {
+  if (doc.global) {
+    if (Array.isArray(doc.global.archivedSessionIds)) doc.global.archivedSessionIds = [];
+    if (Array.isArray(doc.global.pinnedSessionIds)) {
+      doc.global.pinnedSessionIds = doc.global.pinnedSessionIds.filter((id) => !archived.has(id));
+    }
+  }
+  for (const ws of Object.values(table)) {
+    if (!ws || !Array.isArray(ws.sessionIds)) continue;
+    ws.sessionIds = ws.sessionIds.filter((id) => !archived.has(id));
+  }
+  fs.mkdirSync(path.dirname(DST_STORAGE), { recursive: true });
+  fs.writeFileSync(DST_STORAGE, JSON.stringify(doc, null, 2) + '\n');
+  console.log(`workspace.json: 已写入（${Object.keys(table).length} 个工作区）`);
+}

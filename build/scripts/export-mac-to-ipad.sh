@@ -84,19 +84,19 @@ echo "准备暂存…"
 #
 # 不能只删会话目录：workspace.json 里还留着指向它们的 sessionIds，
 # 导入后 UI 会出现空条目。所以两边一起过滤。
-FILTER="$HERE/export-filter.cjs"
+FILTER="$HERE/export-prepare.cjs"
 NODE_BIN=$(command -v node 2>/dev/null || true)
 
+# 目标工作区根：iPad 上的固定位置。路径改写、projectKey 重算
+# 都在这里做完，设备端只负责解压。
+TARGET_WSROOT="/var/mobile/Media/deepseek-harness/workspaces"
+
 if [ -f "$FILTER" ] && [ -n "${NODE_BIN:-}" ]; then
-    "$NODE_BIN" "$FILTER" "$SRC" "$STAGE" 2>&1 | sed 's/^/  /'
+    "$NODE_BIN" "$FILTER" "$SRC" "$STAGE" "$TARGET_WSROOT" 2>&1 | sed 's/^/  /'
 else
-    echo "  ⚠ 找不到 export-filter.cjs 或 node，归档会话不会被剔除"
-    for part in sessions storages; do
-        [ -d "$SRC/$part" ] || continue
-        mkdir -p "$STAGE/$part"
-        ( cd "$SRC/$part" && tar cf - --exclude='session.lock' . ) 2>/dev/null \
-            | ( cd "$STAGE/$part" && tar xf - ) 2>/dev/null || true
-    done
+    echo "  ⚠ 找不到 export-prepare.cjs 或 node"
+    echo "    没有它工作区路径不会被改写，导入后会「工作区不存在」"
+    exit 1
 fi
 
 # 其余部分整体带
