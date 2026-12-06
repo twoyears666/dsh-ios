@@ -18,6 +18,23 @@ https://github.com/twoyears666/dsh-ios/releases/download/repo/
 
 源未签名，Sileo 会提示风险，需要选择信任。
 
+这是个**总集源** —— 一个地址聚合多个项目的包，目前包含：
+
+| 包 | 来源 |
+|---|---|
+| `com.twoyears.dsh` | 本仓库 |
+| `com.soum91.reynarddefault` | [gecko-shell](https://github.com/twoyears666/gecko-shell) |
+| `com.soum91.webkitpatch` | [gecko-shell](https://github.com/twoyears666/gecko-shell) |
+
+**加新项目**：改 `.github/workflows/publish-repo.yml` 里的 `REPO_SOURCES`，
+一行一个源根 URL（要求扁平结构：`Release` + `Packages[.gz]` 在根下）。
+然后跑 `Publish apt repo` 工作流（或让那个项目发版后触发
+`repository_dispatch` 的 `refresh-repo`）。
+
+聚合逻辑在 `build/scripts/publish-repo.sh`（`build.yml` 和
+`publish-repo.yml` 共用同一份），索引生成在
+`build/scripts/make-apt-repo.py`。
+
 **方式二：直接下载 deb**
 
 从 [Releases](https://github.com/twoyears666/dsh-ios/releases) 拿
