@@ -448,6 +448,68 @@ def build_dists(out_dir, debs, base_url, suite, component, arch,
     return len(entries)
 
 
+def build_flat_at_root(out_dir, base_url, arch, origin='twoyears',
+                       label='twoyears', verbose=True):
+    """
+    在**仓库根**再放一份 flat 索引（`Release` + `Packages[.gz]`），
+    Filename 指向上一步生成好的 `pool/...` 路径。
+
+    为什么要两份：Sileo / Zebra 加源时探测的路径不完全一样 ——
+    有的先试 `<url>/Release`（flat），有的试 `<url>/dists/stable/Release`。
+    只提供 dists 的话，先试 flat 的客户端会 404 直接放弃。
+
+    deb 只存一份（在 pool/ 下），两个索引都指向它，不会让站点体积翻倍。
+
+    注意：flat 的 Release **不写 Components** —— 写了会让部分客户端
+    以为要去 `<root>/<component>/binary-<arch>/Packages` 找，反而 404。
+    """
+    import glob as _glob
+    pkgdirs = _glob.glob(os.path.join(out_dir, 'dists', '*', '*',
+                                      'binary-' + arch))
+    if not pkgdirs:
+        return 0
+    src_packages = os.path.join(pkgdirs[0], 'Packages')
+    if not os.path.isfile(src_packages):
+        return 0
+
+    text = open(src_packages, encoding='utf-8').read()
+    with open(os.path.join(out_dir, 'Packages'), 'w', encoding='utf-8') as f:
+        f.write(text)
+    with open(os.path.join(out_dir, 'Packages.gz'), 'wb') as raw:
+        with gzip.GzipFile(filename='', mode='wb', fileobj=raw, mtime=0) as gz:
+            gz.write(text.encode('utf-8'))
+
+    now = datetime.now(timezone.utc).strftime('%a, %d %b %Y %H:%M:%S UTC')
+    lines = [
+        'Origin: ' + origin,
+        'Label: ' + label,
+        'Suite: stable',
+        'Codename: stable',
+        'Date: ' + now,
+        'Architectures: ' + arch,
+        'Description: twoyears repo - packages for jailbroken iOS/iPadOS',
+    ]
+    for label2, algo in (('MD5Sum', 'md5'), ('SHA1', 'sha1'), ('SHA256', 'sha256')):
+        rows = []
+        for fn in ('Packages', 'Packages.gz'):
+            fp = os.path.join(out_dir, fn)
+            h = hashlib.new(algo)
+            with open(fp, 'rb') as f:
+                for chunk in iter(lambda: f.read(1 << 20), b''):
+                    h.update(chunk)
+            rows.append(f' {h.hexdigest()} {os.path.getsize(fp):>16} {fn}')
+        lines.append(label2 + ':')
+        lines.extend(rows)
+
+    with open(os.path.join(out_dir, 'Release'), 'w', encoding='utf-8') as f:
+        f.write('\n'.join(lines) + '\n')
+
+    n = text.count('\nPackage: ') + (1 if text.startswith('Package: ') else 0)
+    if verbose:
+        print(f'  根下 flat 索引：{n} 个包（Filename 指向 pool/）')
+    return n
+
+
 def main():
     ap = argparse.ArgumentParser(
         description='生成 apt 仓库索引（支持从多个源聚合）')
@@ -463,9 +525,11 @@ def main():
                     help='不复制本地 deb 到输出目录（已在目录里时用）')
     ap.add_argument('--arch', default='iphoneos-arm64',
                     help='兜底 Architecture（默认 iphoneos-arm64）')
-    ap.add_argument('--layout', choices=['flat', 'dists'], default='flat',
+    ap.add_argument('--layout', choices=['flat', 'dists', 'both'],
+                    default='flat',
                     help='flat = 索引和 deb 平铺在根下；'
-                         'dists = 标准 dists/ 结构（Sileo 兼容性更好）')
+                         'dists = 标准 dists/ 结构；'
+                         'both = 两种都给（Sileo/Zebra 探测路径不一，最稳）')
     ap.add_argument('--suite', default='stable',
                     help='dists 布局的 suite 名（默认 stable）')
     ap.add_argument('--component', default='main',
@@ -515,7 +579,7 @@ def main():
               f'({os.path.getsize(deb) / 1048576:.1f} MiB)')
 
     # ---- 2.5 dists 布局：直接走另一条路 ----
-    if args.layout == 'dists':
+    if args.layout in ('dists', 'both'):
         # 聚合/本地 deb 已经在 $WORK 里了，dists 布局要的是「所有 deb 文件」。
         # 注意 pool/ 里已经复制过的也要算进来，所以扫整个目录树。
         all_debs = []
@@ -544,6 +608,11 @@ def main():
                 os.remove(d)
             except OSError:
                 pass
+        if args.layout == 'both':
+            print('=== 根下再加一份 flat 索引 ===')
+            build_flat_at_root(args.out, args.base_url, args.arch,
+                               origin=args.origin, label=args.label)
+
         print()
         print(f'✅ dists 仓库已生成到 {args.out}/')
         print(f'   包数: {n}')
