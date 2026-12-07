@@ -43,25 +43,19 @@
 > 只记「已修好、已发布」的事实。**下面这些点不是待办**，不要为了它们
 > 再做绕过、降级或兼容处理 —— 那样只会引入新问题。
 
+### 1.0.15
+- 修：`plugin_manager` 的 `install_bundle` 失败（`spawn pnpm EPERM`）——
+  `/usr/bin/pnpm` 改成**编译好的 Mach-O** 入口。iOS 上从 Node 的
+  `child_process.spawn()` 无法 exec 脚本，而 plugin_manager 正是这么起
+  pnpm 的。**`dsh plugin add` 现在可用。**
+- 修：`jit_exec` 从未被签名，从 Node spawn 时报 `EBADEXEC(-85)`。
+  postinst 现在给它和 pnpm 都做 ldid 伪签。
+
 ### 1.0.14
 - 新增：`jit_exec` —— JIT 授权 helper（在 App bundle 里，由
   `com.twoyears.node` 分发）。从 shell 起的 `node` 现在也能拿到 JIT：
   暂停着起进程 → 请求越狱授权 → SIGCONT，失败自动回退 `--jitless`。
 - 变更：`node` wrapper 默认走 helper；`DSH_NODE_JIT=0` 可强制 jitless。
-
-### 1.0.13
-- 修：包内所有脚本的 shebang 统一成 `#!/var/jb/usr/bin/sh`（原来 13 处
-  写的是 `/bin/sh`、`/bin/bash` 或 `env sh`，在 rootless 上都不存在）。
-  这是 `dsh plugin add` 报 `spawn pnpm ENOENT` 的根因 —— 不是 PATH 问题。
-- 变更：`Depends` 增加 `dash`，保证 `/var/jb/usr/bin/sh` 一定在。
-- 新增：构建期断言，包内不允许出现指向不存在路径的 shebang。
-
-### 1.0.11
-- 修：`pnpm` / `dsh` / `dsh-doctor` 都会 `bus error` —— 全部默认注入
-  `--jitless`（`DSH_NODE_JIT=1` 可关）。根因是 **CS_DEBUGGED 不会从父进程
-  继承**，所以哪怕内核自己带 JIT 跑，它 fork 出来的子 node 照样没权限。
-- 变更：`com.twoyears.node` 的显示名和描述不再带 dsh，改成通用的
-  「Node.js runtime」。
 
 ## 可用命令
 
@@ -80,6 +74,20 @@
   `.github/workflows/node24-jit.yml`，从上游 `nodejs/node` 的 v24.19.0
   源码编（iOS 适配补丁在 `node24/scripts/ios-source-fixups.sh`），
   macos-15 arm64 宿主，`IOS_MIN=15.0`，标准 MAP_JIT 路径。
+
+#### pnpm 是 Mach-O，不是脚本
+
+`/var/jb/usr/bin/pnpm` 是**编译好的二进制**（不是 shell 脚本）。原因：
+
+iOS 上从 Node 的 `child_process.spawn()` 去 exec 一个脚本会被 AMFI 拒：
+
+    spawnSync('/var/jb/usr/bin/pnpm')  →  error: EPERM, status: null
+
+而 `plugin_manager` 正是这么起 pnpm 的（`execa('pnpm', ...)`）。
+所以 pnpm 被做成 Mach-O，内部再 exec node。**不要把它改回脚本**。
+
+顺带：Mach-O 未签名同样会被拒（`EBADEXEC` / `Unknown system error -85`），
+所以 `jit_exec` 和 `pnpm` 都由 postinst 用 ldid 伪签。
 
 #### node 的 JIT：有 helper 自动处理
 

@@ -32,6 +32,10 @@ REQUIRED_FILES = [
     "var/jb/usr/bin/dsh",
     "var/jb/usr/bin/dsh-doctor",
     "var/jb/usr/bin/dsh-url",
+    # pnpm 是**编译好的 Mach-O**（不是脚本）—— iOS 上 Node 的
+    # child_process.spawn() 无法 exec 脚本（EPERM），而 plugin_manager
+    # 正是这么起 pnpm 的。
+    "var/jb/usr/bin/pnpm",
     "var/jb/usr/lib/dsh/ios-image-shim.mjs",
     # pnpm 纯 JS 发行版：`dsh plugin add` 靠它装插件。
     # 之前 CI 只带 wrapper 不带本体，pnpm 是个空壳（exit 69）。

@@ -62,7 +62,7 @@ jobs:
           if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
             PKGVER="${GITHUB_REF_NAME#v}"     # 打 tag 时 tag 就是权威
           else
-            PKGVER="1.0.14"
+            PKGVER="1.0.15"
           fi
           echo "kernel=$KERNEL" >> "$GITHUB_OUTPUT"
           echo "pkgver=$PKGVER"  >> "$GITHUB_OUTPUT"
@@ -194,6 +194,38 @@ jobs:
             || { echo "❌ jit_exec 不是 arm64 Mach-O"; exit 1; }
           echo "✅ jit_exec 编译完成 ($(wc -c < "$OUT") 字节)"
 
+      - name: 编译 pnpm_launch（Mach-O 版 pnpm 入口）
+        run: |
+          # 设备上的 /var/jb/usr/bin/pnpm 是 shell 脚本，而 iOS 上从 Node 的
+          # child_process.spawn() 去 exec 一个脚本会被 AMFI 拒绝：
+          #     spawnSync('/var/jb/usr/bin/pnpm') → EPERM
+          # 而 Mach-O 二进制能正常 spawn（node/bash 都验过）。
+          # 所以做一个编译好的入口给 plugin_manager 用。
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          SRC=build/shims/pnpm-launch/pnpm_launch.c
+          OUT=build/pnpm-launch/pnpm
+          test -f "$SRC" || { echo "❌ 找不到 $SRC"; exit 1; }
+          mkdir -p build/pnpm-launch
+
+          xcrun --sdk iphoneos clang \
+            -isysroot "$SDK" \
+            -arch arm64 \
+            -miphoneos-version-min=14.0 \
+            -O2 -Wall \
+            -o "$OUT" "$SRC"
+          chmod 755 "$OUT"
+
+          file "$OUT"
+          file "$OUT" | grep -Eq 'Mach-O 64-bit (executable arm64|arm64 executable)' \
+            || { echo "❌ pnpm_launch 不是 arm64 Mach-O"; exit 1; }
+          echo "✅ pnpm_launch 编译完成 ($(wc -c < "$OUT") 字节)"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pnpm-launch
+          path: build/pnpm-launch/pnpm
+          if-no-files-found: error
+
       - uses: actions/upload-artifact@v4
         with:
           name: jit-exec
@@ -244,6 +276,12 @@ jobs:
         with:
           name: jit-exec
           path: build/jit-exec
+
+      - name: 下载 pnpm_launch
+        uses: actions/download-artifact@v4
+        with:
+          name: pnpm-launch
+          path: build/pnpm-launch
 
       - uses: actions/setup-node@v4
         with:
@@ -484,6 +522,14 @@ jobs:
           file "$DST/jit_exec"
           echo "✅ jit_exec 已装入 App bundle"
           test -x "$DST/jit_exec" || { echo "❌ 没有可执行位"; exit 1; }
+
+          # pnpm 的 Mach-O 入口。放在 /usr/bin/pnpm（替换 shell 脚本版本）——
+          # plugin_manager 的 pnpmCommand 默认就找 'pnpm'，这样不用改配置。
+          SRC2=build/pnpm-launch/pnpm
+          test -f "$SRC2" || { echo "❌ 缺 pnpm_launch artifact"; exit 1; }
+          install -m 755 "$SRC2" build/root/var/jb/usr/bin/pnpm
+          file build/root/var/jb/usr/bin/pnpm
+          echo "✅ pnpm 入口已替换为 Mach-O 版"
 
       - name: 断言真机回归点已修
         run: |

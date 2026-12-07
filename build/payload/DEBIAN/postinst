@@ -141,6 +141,62 @@ for _n in "$JB/Applications/DSH.app/runtime/node" "$D/bin/node"; do
     [ -f "$_n" ] && chmod 755 "$_n" 2>/dev/null || true
 done
 
+# ---------------------------------------------------------------- 3.93 pnpm 签名
+#
+# pnpm 现在是**编译好的 Mach-O**（不再是 shell 脚本）—— 因为 iOS 上从
+# Node 的 child_process.spawn() 去 exec 脚本会被 AMFI 拒（EPERM），
+# 而 plugin_manager 正是这么起 pnpm 的。
+#
+# 未签名的 Mach-O 同样会被拒（EBADEXEC），所以要伪签。
+PNPM_BIN="$JB/usr/bin/pnpm"
+if [ -f "$PNPM_BIN" ]; then
+    chmod 755 "$PNPM_BIN" 2>/dev/null || true
+    if command -v ldid >/dev/null 2>&1; then
+        ENT=""
+        [ -f "$JB/Applications/DSH.app/entitlements.plist" ] && ENT="$JB/Applications/DSH.app/entitlements.plist"
+        [ -n "$ENT" ] || { [ -f "$D/entitlements.plist" ] && ENT="$D/entitlements.plist"; }
+        if [ -n "$ENT" ]; then
+            ldid -S"$ENT" "$PNPM_BIN" 2>/dev/null \
+                && echo "  pnpm 已伪签" \
+                || echo "  ⚠ pnpm 伪签失败（plugin add 可能不可用）"
+        else
+            ldid -S "$PNPM_BIN" 2>/dev/null \
+                && echo "  pnpm 已伪签" \
+                || echo "  ⚠ pnpm 伪签失败"
+        fi
+    fi
+fi
+
+# ---------------------------------------------------------------- 3.94 jit_exec 签名
+#
+# JIT 授权 helper。它是**独立可执行文件**，从 Node 的 child_process.spawn
+# 拉起 —— 未签名的 Mach-O 在 iOS 上会以 EBADEXEC(-85) 被拒
+# （实测：从 bash 里能跑，因为 bash 走了 libiosexec 的兜底路径；
+#   从 Node 直接 spawn 就 -85）。
+#
+# 和 pty_helper 一样用 App 的 entitlements 伪签。
+JIT_EXEC="$JB/Applications/DSH.app/runtime/jit_exec"
+if [ -f "$JIT_EXEC" ]; then
+    chmod 755 "$JIT_EXEC" 2>/dev/null || true
+    if command -v ldid >/dev/null 2>&1; then
+        ENT=""
+        [ -f "$JB/Applications/DSH.app/entitlements.plist" ] && ENT="$JB/Applications/DSH.app/entitlements.plist"
+        [ -n "$ENT" ] || { [ -f "$D/entitlements.plist" ] && ENT="$D/entitlements.plist"; }
+        if [ -n "$ENT" ]; then
+            ldid -S"$ENT" "$JIT_EXEC" 2>/dev/null \
+                && echo "  jit_exec 已伪签（含 no-sandbox）" \
+                || echo "  ⚠ jit_exec 伪签失败（node 会退回 --jitless）"
+        else
+            ldid -S "$JIT_EXEC" 2>/dev/null \
+                && echo "  jit_exec 已伪签（默认 entitlements）" \
+                || echo "  ⚠ jit_exec 伪签失败"
+        fi
+    else
+        echo "  ⚠ 无 ldid，jit_exec 无法执行（node 会退回 --jitless）"
+    fi
+    chown 501:501 "$JIT_EXEC" 2>/dev/null || true
+fi
+
 # ---------------------------------------------------------------- 3.95 PTY helper 签名
 #
 # node-pty 的真 PTY 启动器。它是**独立可执行文件**，由内核 fork+exec 拉起，
