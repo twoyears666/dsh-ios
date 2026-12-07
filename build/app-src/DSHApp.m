@@ -523,7 +523,8 @@ static NSInteger DSHProbeStatus(void) {
                            @"node_modules/@deepseek-ai/dsh/lib/bin.js"];
         NSString *shim  = [kInstall stringByAppendingPathComponent:@"fetch-shim.cjs"];
         NSString *img   = [kInstall stringByAppendingPathComponent:@"ios-image-shim.mjs"];
-        NSMutableArray *args = [NSMutableArray arrayWithArray:@[ @"--jitless", @"--require", shim ]];
+        // 先不带 --jitless：下面会先试 JIT，失败再回退。
+        NSMutableArray *args = [NSMutableArray arrayWithArray:@[ @"--require", shim ]];
         if ([[NSFileManager defaultManager] fileExistsAtPath:img])
             [args addObjectsFromArray:@[ @"--import", img ]];
         [args addObjectsFromArray:@[ @"--expose-internals", binJS,
@@ -556,25 +557,82 @@ static NSInteger DSHProbeStatus(void) {
         [self restoreShippedFiles];
 
         NSString *logPath = [kDataRoot stringByAppendingPathComponent:@"logs/app-spawn.log"];
+        NSDictionary *env = [self kernelEnv];
         pid_t pid = 0;
-        int rc = [DSHShell spawnDetached:node args:args logPath:logPath
-                                     env:[self kernelEnv] suspended:YES pid:&pid];
-        DSHLog(@"spawn node rc=%d pid=%d", rc, pid);
+        int rc = 0;
+        BOOL jitUsed = NO;
+
+        // ── 1. 先试 JIT ──────────────────────────────────────────────
+        //
+        // iOS 强制 W^X：不带 CS_DEBUGGED 的进程一碰 JIT 页就 SIGBUS。
+        // 越狱只提供**按进程**授权的接口，而且必须在 V8 初始化之前授权，
+        // 所以流程是：START_SUSPENDED 建进程 → 授权 → SIGCONT。
+        //
+        // 授权失败、或者起来就死 → 安全回退 --jitless。
+        // 回退路径和以前完全一样，所以最坏情况不会比之前差。
+        // 试过失败就记一笔，以后不再试 —— 否则每次启动都要多等 1.5 秒
+        // 再失败一遍。想重新试：删掉这个文件再启动。
+        NSString *jitMark = [kDataRoot stringByAppendingPathComponent:
+                             @"cache/jit-unsupported"];
+        BOOL skipJIT = [[NSFileManager defaultManager] fileExistsAtPath:jitMark];
+        if (skipJIT) {
+            DSHLog(@"[dsh-jit] 之前试过 JIT 失败（删 %@ 可重试），本次直接用 --jitless",
+                   jitMark);
+        }
+
+        if (!skipJIT) {
+            rc = [DSHShell spawnDetached:node args:args logPath:logPath
+                                     env:env suspended:YES pid:&pid];
+            if (rc == 0 && pid > 0) {
+                BOOL jitOK = [DSHJIT enableForPid:pid];
+                DSHLog(@"[dsh-jit] 为内核 pid=%d 请求 JIT → %@",
+                       pid, jitOK ? @"成功" : @"失败");
+                if (!jitOK) {
+                    // 还没 resume，直接杀掉，不会执行到 V8
+                    kill(pid, SIGKILL);
+                    waitpid(pid, NULL, 0);
+                    pid = 0;
+                    [@"" writeToFile:jitMark atomically:NO
+                          encoding:NSUTF8StringEncoding error:NULL];
+                } else {
+                    kill(pid, SIGCONT);
+                    // 等 1.5 秒看它死没死。V8 初始化在最开始，
+                    // JIT 不可用会立刻崩（SIGBUS），不需要等太久。
+                    BOOL alive = YES;
+                    for (int i = 0; i < 15; i++) {
+                        usleep(100 * 1000);
+                        if (waitpid(pid, NULL, WNOHANG) == pid) { alive = NO; break; }
+                    }
+                    if (alive) {
+                        jitUsed = YES;
+                    } else {
+                        DSHLog(@"[dsh-jit] JIT 模式下进程立刻退出（多半是 SIGBUS）"
+                                " → 回退 --jitless");
+                        pid = 0;
+                        [@"" writeToFile:jitMark atomically:NO
+                              encoding:NSUTF8StringEncoding error:NULL];
+                    }
+                }
+            }
+        }
+
+        // ── 2. 回退 --jitless ────────────────────────────────────────
+        if (pid <= 0) {
+            NSMutableArray *fb = [NSMutableArray arrayWithObject:@"--jitless"];
+            [fb addObjectsFromArray:args];
+            pid = 0;
+            rc = [DSHShell spawnDetached:node args:fb logPath:logPath
+                                     env:env suspended:NO pid:&pid];
+            jitUsed = NO;
+        }
+
+        DSHLog(@"spawn node rc=%d pid=%d jit=%@", rc, pid, jitUsed ? @"是" : @"否");
         dispatch_async(dispatch_get_main_queue(), ^{
             self.spawnRC = rc;
             self.spawnPID = pid;
             self.nodePathUsed = node;
         });
         if (rc == 0 && pid > 0) {
-            // 请求 JIT。结果必须进 minimal.log —— 之前只走 NSLog，
-            // 那个进系统日志，从 App 的日志文件里看不到，等于没法排查
-            // 「到底能不能开 JIT」。
-            BOOL jitOK = [DSHJIT enableForPid:pid];
-            DSHLog(@"[dsh-jit] 为内核 pid=%d 请求 JIT → %@",
-                   pid, jitOK ? @"成功" : @"失败");
-            DSHLog(@"[dsh-jit] 注意：内核当前仍以 --jitless 启动，"
-                    "所以 JIT 是否可用不影响运行；要试 JIT 需去掉该参数");
-            kill(pid, SIGCONT);
             [DSHProc rememberSpawnedPid:pid];
             [DSHProc writeKernelPid:pid version:[self installedVersion]];
         }

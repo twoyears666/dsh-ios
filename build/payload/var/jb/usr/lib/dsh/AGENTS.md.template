@@ -28,24 +28,22 @@
 > 只记「已修好、已发布」的事实。**下面这些点不是待办**，不要为了它们
 > 再做绕过、降级或兼容处理 —— 那样只会引入新问题。
 
+### 1.0.10
+- 内核启动改成「先试 JIT，不行自动回退 `--jitless`」。JIT 可用时内核更快；
+  不可用时行为和以前完全一样，不会启动失败。
+- 试过失败会写标记 `cache/jit-unsupported`，以后不再尝试（省掉每次启动
+  多等的 1.5 秒）。**想重新试 JIT，删掉这个文件再启动 App。**
+
+### 1.0.9
+- 修：从 shell 直接跑 `node` 会 `bus error` —— wrapper 现在默认注入
+  `--jitless`，`node script.js` 可以直接用。
+- 修：`process.platform` 实际是 **`"ios"`**，不是 `"darwin"`。按
+  `=== "darwin"` 分支的代码在设备上不会命中。
+- 新增：内核请求 JIT 的结果写进日志（`[dsh-jit]` 开头的行）。
+
 ### 1.0.8
-- 新增：App 启动时探测 node 各候选路径，结果写进
-  `logs/minimal.log` 的 `---- node 路径探测 ----` 段。纯诊断。
-- 新增：内核请求 JIT 的结果也写进日志（`[dsh-jit]` 开头的行）。
-
-### 1.0.7
-- `node` 成为 PATH 上的普通命令，可以直接 `node script.js`。
-- 修：`node` 不带 `--jitless` 会 `bus error` —— wrapper 现在默认注入。
-- 修：本文件里 node 的路径曾经写错（写成 `/var/jb/usr/lib/dsh/bin/node`，
-  那个路径在 Node 拆包后就不存在了）。现在写的路径是对的。
-- 修：本地构建产物的 `dsh` 入口用了过期的 node 路径（CI 产物没这个问题）。
-
-### 1.0.6
-- 修：`pnpm` 曾是空壳（只有 wrapper、没有本体），导致 `dsh plugin add`
-  完全不可用。**现在可用**。
-- 变更：包拆成两个 —— `com.twoyears.node`（Node 运行时，约 15 MiB）和
-  `com.twoyears.dsh`（其余，约 90 MiB）。dsh 通过 `Depends` 依赖 node。
-- 安装顺序：**先 node 后 dsh**。
+- 新增：App 启动时探测 node 各候选路径，结果写进 `logs/minimal.log`
+  的 `---- node 路径探测 ----` 段。纯诊断，不影响功能。
 
 ## 可用命令
 
@@ -73,6 +71,10 @@
 
 想自己试 JIT：`DSH_NODE_JIT=1 node script.js`。除非该进程已被越狱
 授权，否则**大概率还是 bus error** —— 这不是 bug，不要试图修它。
+
+（dsh **内核**是另一回事：App 启动时会先请求 JIT，成功就带 JIT 跑，
+失败自动回退 `--jitless`。所以内核有没有 JIT 取决于设备，看日志里
+`spawn node ... jit=是/否` 那一行。）
 - **`apt`**（2.9.4，Procursus 提供，rootless 下在 `/var/jb/usr/bin/apt`）
 - `dpkg`、`Sileo`（图形包管理器）
 
