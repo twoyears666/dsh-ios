@@ -337,6 +337,12 @@ static NSInteger DSHProbeStatus(void) {
               [NSCharacterSet whitespaceAndNewlineCharacterSet]];
     DSHLog(@"Gecko 嵌入包来源: %@", kitSha.length > 0 ? kitSha : @"(未记录)");
 
+    // 每次启动都探一遍 node 路径 —— 用来判定「App 能不能 exec bundle 外」。
+    // 放后台队列：探针要真的 spawn 进程，放主线程会卡启动。
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        [self probeNodePaths];
+    });
+
     self.spinner = [[UIActivityIndicatorView alloc]
                     initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleLarge];
     self.spinner.color = [UIColor whiteColor];
@@ -571,6 +577,52 @@ static NSInteger DSHProbeStatus(void) {
             [self poll];
         });
     });
+}
+
+/// 诊断：逐个探测 node 候选路径，把「文件属性 + 真实 spawn 结果」记进日志。
+///
+/// 为什么需要：历史记录里写着「App 只能 exec bundle 内的二进制」
+/// （commit 530828e：access 成功但 posix_spawn 一律 ENOENT），
+/// 但 detectedShell 又实测能 spawn /var/jb/usr/bin/bash —— 而且现象是
+/// 子进程 SIGSEGV(139) 而不是 spawn 失败，说明进程确实被创建了。
+/// 两条记录矛盾，靠猜没用。
+///
+/// 这个探针对每个候选路径真的跑一次 `--version`，记下
+/// access / isExecutable / spawn 返回码 / 输出首行。
+/// 一次启动就能定论「App 到底能不能 exec bundle 外的东西」——
+/// 如果能，node 就可以挪出 bundle，两个包彻底解耦。
+///
+/// 探针失败不影响任何东西：全部走 run: 的超时路径，结果只进日志。
+- (void)probeNodePaths {
+    NSString *bundled = [[[NSBundle mainBundle] bundlePath]
+                         stringByAppendingPathComponent:@"runtime/node"];
+    NSArray<NSString *> *candidates = @[
+        bundled,                                        // 当前布局
+        @"/var/jb/usr/lib/dsh-node/bin/node",           // 中立路径（候选新布局）
+        @"/var/jb/usr/bin/node",                        // PATH 上的 wrapper
+        [kInstall stringByAppendingPathComponent:@"bin/node"],  // 历史路径
+    ];
+
+    DSHLog(@"---- node 路径探测 ----");
+    for (NSString *p in candidates) {
+        BOOL exists = [[NSFileManager defaultManager] fileExistsAtPath:p];
+        if (!exists) {
+            DSHLog(@"  %@: 不存在", p);
+            continue;
+        }
+        BOOL isx = [[NSFileManager defaultManager] isExecutableFileAtPath:p];
+        int acc = access(p.fileSystemRepresentation, X_OK);
+        // 真跑一次。spawn 失败时 run: 会返回
+        // 「posix_spawn 失败 (2): No such file or directory」这种字符串，
+        // 正好把 errno 一起带出来。
+        NSString *out = [DSHShell run:p args:@[@"--version"] timeout:4];
+        NSString *first = [[out componentsSeparatedByCharactersInSet:
+                            [NSCharacterSet newlineCharacterSet]] firstObject] ?: @"";
+        if (first.length > 80) first = [[first substringToIndex:80] stringByAppendingString:@"…"];
+        DSHLog(@"  %@: exists=%d exec=%d access=%d spawn=「%@」",
+               p, exists, isx, acc, first);
+    }
+    DSHLog(@"---- 探测结束 ----");
 }
 
 - (nullable NSString *)nodePath {
