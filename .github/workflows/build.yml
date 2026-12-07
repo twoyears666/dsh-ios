@@ -62,7 +62,7 @@ jobs:
           if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
             PKGVER="${GITHUB_REF_NAME#v}"     # 打 tag 时 tag 就是权威
           else
-            PKGVER="1.0.15"
+            PKGVER="1.0.16"
           fi
           echo "kernel=$KERNEL" >> "$GITHUB_OUTPUT"
           echo "pkgver=$PKGVER"  >> "$GITHUB_OUTPUT"
@@ -711,6 +711,12 @@ jobs:
           name: dsh-app
           path: build/root/var/jb/Applications/DSH.app
 
+      - name: 下载 pnpm_launch
+        uses: actions/download-artifact@v4
+        with:
+          name: pnpm-launch
+          path: build/pnpm-launch
+
       - name: 合并 payload
         run: |
           JB=build/root/var/jb
@@ -730,6 +736,17 @@ jobs:
 
           # actions/download-artifact 会丢失文件权限位（755 → 644），
           # 所以这里必须显式恢复所有可执行位，否则装到设备上无法运行。
+          # pnpm 必须是编译好的 Mach-O，不能是 payload 里那个 shell 脚本 ——
+          # iOS 上从 Node 的 child_process.spawn() 无法 exec 脚本（EPERM），
+          # 而 plugin_manager 正是这么起 pnpm 的。
+          # 上面 cp -R build/payload/var/. 会把它覆盖回脚本版，所以在这里换掉。
+          if [ -f build/pnpm-launch/pnpm ]; then
+            install -m 755 build/pnpm-launch/pnpm "$JB/usr/bin/pnpm"
+            echo "pnpm 已换成 Mach-O 版: $(file -b "$JB/usr/bin/pnpm")"
+          else
+            echo "❌ 缺 pnpm_launch artifact"; exit 1
+          fi
+
           chmod 755 "$JB/usr/bin/dsh" "$JB/usr/bin/dsh-doctor" \
                     "$JB/usr/bin/dsh-url" "$JB/usr/bin/pnpm" 2>/dev/null || true
           chmod 755 "$JB/usr/lib/dsh/bin/node" 2>/dev/null || true
