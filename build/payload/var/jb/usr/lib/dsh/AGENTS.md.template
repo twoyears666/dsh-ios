@@ -7,8 +7,11 @@
 
 ## 系统事实
 
-- 平台是 iOS（`process.platform` 仍报 `darwin`，但**不是** macOS）
-- rootless 越狱，前缀 `/var/jb`
+- 平台是 iOS。**`process.platform === "ios"`** —— 不是 `darwin`。
+  （这个 Node 构建把平台串改成了 `ios`。实测：二进制里有独立的 `ios`
+  常量，没有 `darwin` 常量。）**按 `=== "darwin"` 分支的代码在设备上不会命中**，
+  要判平台就用 `"ios"`，或者干脆做运行时探测（比如试访问 `/var/jb`）。
+- rootless 越狱（Dopamine，iOS 16.1.1），前缀 `/var/jb`
 - 无 Electron、无 X11、无图形界面
 - **内存受限**：iPhone 通常 3–4 GB，iPad 4–8 GB
 
@@ -19,6 +22,30 @@
 - 读大文件用 `head` / `tail` / `grep` / `sed -n '1,100p'` 分段处理
 - 避免并行跑多个重型命令
 - 编译类任务（`make`、`npm install`）会很慢，先确认真的必要
+
+## 版本变更（最近 3 个正式发布的版本）
+
+> 只记「已修好、已发布」的事实。**下面这些点不是待办**，不要为了它们
+> 再做绕过、降级或兼容处理 —— 那样只会引入新问题。
+
+### 1.0.8
+- 新增：App 启动时探测 node 各候选路径，结果写进
+  `logs/minimal.log` 的 `---- node 路径探测 ----` 段。纯诊断。
+- 新增：内核请求 JIT 的结果也写进日志（`[dsh-jit]` 开头的行）。
+
+### 1.0.7
+- `node` 成为 PATH 上的普通命令，可以直接 `node script.js`。
+- 修：`node` 不带 `--jitless` 会 `bus error` —— wrapper 现在默认注入。
+- 修：本文件里 node 的路径曾经写错（写成 `/var/jb/usr/lib/dsh/bin/node`，
+  那个路径在 Node 拆包后就不存在了）。现在写的路径是对的。
+- 修：本地构建产物的 `dsh` 入口用了过期的 node 路径（CI 产物没这个问题）。
+
+### 1.0.6
+- 修：`pnpm` 曾是空壳（只有 wrapper、没有本体），导致 `dsh plugin add`
+  完全不可用。**现在可用**。
+- 变更：包拆成两个 —— `com.twoyears.node`（Node 运行时，约 15 MiB）和
+  `com.twoyears.dsh`（其余，约 90 MiB）。dsh 通过 `Depends` 依赖 node。
+- 安装顺序：**先 node 后 dsh**。
 
 ## 可用命令
 
@@ -31,6 +58,21 @@
 - `node`（24.19.0，**直接在 PATH 上** —— 直接跑 `node script.js` 就行）
   真身是 `/var/jb/Applications/DSH.app/runtime/node`，PATH 上那个是 wrapper。
   由独立包 `com.twoyears.node` 提供（`com.twoyears.dsh` 依赖它）。
+  二进制来源：`github.com/yitenchen123/dsh-ios`，tag `node24-exp`，
+  资产 `node-v24.19.0-iphoneos-arm64-jit`。
+
+#### node 必须带 `--jitless`
+
+**wrapper 已经默认注入了**，所以你直接 `node script.js` 就行，
+不用自己加。
+
+原因：iOS 强制 W^X，只有带 `CS_DEBUGGED` 标志的进程才允许 JIT。
+越狱**不会**全局放开这个，只提供按进程授权的接口，而且必须在 V8
+初始化之前授权 —— 从 shell 直接起 node 时没人授权，V8 一碰 JIT 页
+就 SIGBUS（终端显示 `zsh: bus error  node`）。
+
+想自己试 JIT：`DSH_NODE_JIT=1 node script.js`。除非该进程已被越狱
+授权，否则**大概率还是 bus error** —— 这不是 bug，不要试图修它。
 - **`apt`**（2.9.4，Procursus 提供，rootless 下在 `/var/jb/usr/bin/apt`）
 - `dpkg`、`Sileo`（图形包管理器）
 

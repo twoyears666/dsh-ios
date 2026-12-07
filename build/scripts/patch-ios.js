@@ -36,14 +36,19 @@ const SHELL_IIFE = `(process.env.DSH_SHELL || process.env.SHELL || "/var/jb/bin/
 const PATCHES = [];
 
 // ---------------------------------------------------------------- 1. 目录选择器
-// iOS 的 process.platform === "darwin"，但没有 osascript / NSOpenPanel。
-// 原逻辑在 darwin 上无条件选 native 后端 → 必然失败。
+// iOS 上没有 osascript / NSOpenPanel，原逻辑在 darwin 上无条件选 native
+// 后端 → 必然失败。
+//
+// ⚠ 平台串别写死成 "darwin"：本移植用的 Node 构建报的是 **"ios"**
+// （实测二进制里只有 ios 常量，没有 darwin 常量）。所以下面的条件把
+// 两种都覆盖，判断真正靠的是 /var/jb 的运行时探测。
 PATCHES.push({
   name: '目录选择器强制 browse 后端',
   file: '@deepseek-ai/dsh-host-directory-picker-auto/lib/index.js',
   old: '\tif (facts.platform === "darwin" || facts.platform === "win32") return "native";',
   new: `\t// dsh-iOS: iOS 报 darwin 但没有 osascript/NSOpenPanel，native 后端必然失败。
-\tif (facts.platform === "darwin" || facts.platform === "win32") {
+\t// （本移植的 Node 报的是 "ios"，所以两个都判。）
+\tif (facts.platform === "darwin" || facts.platform === "win32" || facts.platform === "ios") {
 \t\tconst ios = process.env.DSH_IOS === "1" || (() => {
 \t\t\ttry { accessSync("/var/jb/usr/lib/dsh", constants.F_OK); return true; } catch { return false; }
 \t\t})();

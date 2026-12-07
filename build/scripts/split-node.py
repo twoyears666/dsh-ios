@@ -58,7 +58,15 @@ NODE_CMD = """#!/bin/sh
 # bundle 内**的二进制，所以二进制必须在 bundle 里。这里是个 wrapper，
 # 让 `node` 出现在 PATH 上（agent 和用户都能直接跑）。
 #
-# 用 exec 而不是起子进程：信号和退出码直接透传。
+# ## 为什么默认加 --jitless
+#
+# iOS 强制 W^X：只有带 CS_DEBUGGED 标志的进程才允许 JIT。越狱**不会**
+# 全局放开这个，只提供按进程授权的接口，而且必须在 V8 初始化之前授权。
+# 从 shell 直接起 node 时没人给它授权，V8 一碰 JIT 页就 SIGBUS
+# （终端显示 `zsh: bus error  node`）。
+#
+# 所以默认注入 --jitless（纯解释器，慢但能跑）。
+# 想自己试 JIT：DSH_NODE_JIT=1 node script.js
 NODE=/var/jb/Applications/DSH.app/runtime/node
 
 if [ ! -x "$NODE" ]; then
@@ -67,7 +75,16 @@ if [ ! -x "$NODE" ]; then
     exit 127
 fi
 
-exec "$NODE" "$@"
+# 已经显式指定就不重复加
+case " $* " in
+    *" --jitless "*) exec "$NODE" "$@" ;;
+esac
+
+if [ "${DSH_NODE_JIT:-0}" = "1" ]; then
+    exec "$NODE" "$@"
+fi
+
+exec "$NODE" --jitless "$@"
 """
 
 NODE_CONTROL = """Package: com.twoyears.node

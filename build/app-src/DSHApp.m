@@ -566,7 +566,14 @@ static NSInteger DSHProbeStatus(void) {
             self.nodePathUsed = node;
         });
         if (rc == 0 && pid > 0) {
-            [DSHJIT enableForPid:pid];       // nowasm 档不需要 JIT，试一次记录用
+            // 请求 JIT。结果必须进 minimal.log —— 之前只走 NSLog，
+            // 那个进系统日志，从 App 的日志文件里看不到，等于没法排查
+            // 「到底能不能开 JIT」。
+            BOOL jitOK = [DSHJIT enableForPid:pid];
+            DSHLog(@"[dsh-jit] 为内核 pid=%d 请求 JIT → %@",
+                   pid, jitOK ? @"成功" : @"失败");
+            DSHLog(@"[dsh-jit] 注意：内核当前仍以 --jitless 启动，"
+                    "所以 JIT 是否可用不影响运行；要试 JIT 需去掉该参数");
             kill(pid, SIGCONT);
             [DSHProc rememberSpawnedPid:pid];
             [DSHProc writeKernelPid:pid version:[self installedVersion]];
