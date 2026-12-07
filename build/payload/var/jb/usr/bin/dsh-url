@@ -1,4 +1,4 @@
-#!/usr/bin/env sh
+#!/var/jb/usr/bin/sh
 # dsh-url —— 打印当前 dsh web 的完整访问 URL（含 token）
 #
 # 用法：

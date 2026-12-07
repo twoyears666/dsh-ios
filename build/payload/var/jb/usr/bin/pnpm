@@ -1,4 +1,4 @@
-#!/usr/bin/env sh
+#!/var/jb/usr/bin/sh
 # pnpm —— 包内纯 JS 发行版（无原生依赖）
 set -e
 D=/var/jb/usr/lib/dsh

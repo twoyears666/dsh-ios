@@ -62,7 +62,7 @@ jobs:
           if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
             PKGVER="${GITHUB_REF_NAME#v}"     # 打 tag 时 tag 就是权威
           else
-            PKGVER="1.0.12"
+            PKGVER="1.0.13"
           fi
           echo "kernel=$KERNEL" >> "$GITHUB_OUTPUT"
           echo "pkgver=$PKGVER"  >> "$GITHUB_OUTPUT"
@@ -423,11 +423,6 @@ jobs:
           cd "$GITHUB_WORKSPACE"
           rm -rf "$TMP"
 
-          # pnpm 自带的 shell 脚本都是 #!/bin/sh —— shebang 由**内核**解析，
-          # libiosexec 那种 dylib 拦截管不到，rootless 上路径不对就是 ENOENT。
-          # 统一改成 /usr/bin/env sh（由 PATH 决定 sh 在哪）。
-          python3 build/scripts/fix-pnpm-shebang.py "$DEST"
-
           echo "pnpm 体积: $(du -sh "$DEST" | cut -f1)"
           echo "残留 .node: $(find "$DEST" -name '*.node' | wc -l | tr -d ' ')"
 
@@ -577,7 +572,7 @@ jobs:
             printf 'Priority: optional\n'
             printf 'Maintainer: twoyears <noreply@localhost>\n'
             printf 'Installed-Size: %s\n' "$SIZE"
-            printf 'Depends: firmware (>= 14.0), ca-certificates, uikittools, libiosexec1\n'
+            printf 'Depends: firmware (>= 14.0), ca-certificates, uikittools, libiosexec1, dash\n'
             printf 'Recommends: git, ripgrep, bash\n'
             printf 'Suggests: openssh-server\n'
             printf 'Description: DeepSeek Harness for rootless jailbroken iOS\n'
@@ -760,6 +755,21 @@ jobs:
               test -x "$JB/$f" || { echo "  ❌ $f 不可执行"; exit 1; }
               echo "  ✅ $f"
           done
+
+      - name: 规范化 shebang
+        run: |
+          # iOS 的系统根是**封印的只读卷，本来就不带 shell**：
+          #   /bin/ 里只有 df、ps 之类，没有 sh
+          # shell 都在越狱前缀下（/var/jb/usr/bin/{sh,dash,bash,zsh}）。
+          #
+          # shebang 由**内核**解析。Procursus 的 bash/zsh 链接了 libiosexec，
+          # 会自己重写解释器路径，所以 `#!/bin/sh` 在终端里能跑；但 Node 的
+          # child_process.spawn() 是裸 posix_spawn，没有这层拦截 → ENOENT。
+          # 这就是 dsh 里 spawn pnpm 报 ENOENT 的根因。
+          python3 build/scripts/fix-shebangs.py build/root
+
+          # 断言：改完不能再有指向不存在路径的 shebang
+          python3 build/scripts/fix-shebangs.py build/root --check
 
       - name: 打包 deb（拆分 Node 运行时）
         run: |

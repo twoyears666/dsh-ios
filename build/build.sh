@@ -163,10 +163,6 @@ if [ -d "$PNPM_SRC" ]; then
           "$JB/usr/lib/dsh/libexec/pnpm/README.md"
     # 确保没有 .node
     find "$JB/usr/lib/dsh/libexec/pnpm" -name '*.node' -delete 2>/dev/null || true
-    # pnpm 自带的 shell 脚本是 #!/bin/sh，shebang 由内核解析，
-    # rootless 上路径不对就是 ENOENT → 统一改成 /usr/bin/env sh
-    python3 "$HERE/scripts/fix-pnpm-shebang.py" "$JB/usr/lib/dsh/libexec/pnpm"
-
     # 真的跑一次 —— 光看文件在不算数。
     # 之前 CI 只带 wrapper 不带本体，pnpm 是空壳（exit 69），
     # 而没有任何检查发现它，直到用户报「pnpm 缺失」。
@@ -455,7 +451,7 @@ Section: Development
 Priority: optional
 Maintainer: local build <dsh@localhost>
 Installed-Size: $INSTALLED_SIZE
-Depends: firmware (>= 14.0), ca-certificates, uikittools, libiosexec1
+Depends: firmware (>= 14.0), ca-certificates, uikittools, libiosexec1, dash
 Recommends: git, ripgrep, bash
 # ⚠ bash 只放 Recommends，**故意不放 Depends**。
 #
@@ -567,6 +563,17 @@ chmod 755 "$ROOT/DEBIAN/postinst" "$ROOT/DEBIAN/prerm" 2>/dev/null || true
 
 # ---------------------------------------------------------------- 5. 打包
 log "打包 deb"
+# ---------------------------------------------------------------- 5a. shebang
+#
+# iOS 系统根是封印只读卷，**本来就不带 shell**（/bin 里只有 df、ps 之类）。
+# shell 在 /var/jb/usr/bin/。shebang 由内核解析，所以 `#!/bin/sh` 是 ENOENT。
+#
+# 终端里能跑是因为 bash/zsh 链接了 libiosexec 会重写解释器路径；但 Node 的
+# child_process.spawn() 是裸 posix_spawn，没有拦截 → ENOENT。
+log "规范化 shebang"
+python3 "$HERE/scripts/fix-shebangs.py" "$ROOT" || die "shebang 规范化失败"
+python3 "$HERE/scripts/fix-shebangs.py" "$ROOT" --check || die "还有 shebang 指向不存在的路径"
+
 # ---------------------------------------------------------------- 5b. 拆分 Node
 #
 # Node 二进制 ~79 MiB 且几乎不变，dsh 本体（node_modules + Gecko）才是

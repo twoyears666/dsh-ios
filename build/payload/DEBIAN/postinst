@@ -122,6 +122,19 @@ for sub in workspaces workspaces/default config data cache logs; do
     chmod 755 "$ROOT/$sub" 2>/dev/null || true
 done
 
+# ---------------------------------------------------------------- 3.9 /var/jb/usr/bin/sh
+#
+# 包内所有入口脚本（dsh / pnpm / dsh-doctor / dsh-url / dsh-ctl）的 shebang
+# 都是 `#!/var/jb/usr/bin/sh` —— iOS 系统根是封印只读卷，本来就没有
+# /bin/sh，shell 只存在于越狱前缀下。
+#
+# Depends 里已经加了 dash，正常情况下它会在本包之前装好。这里只是兜底：
+# 极少数情况下 dash 装了但 sh 这个符号链接没建，补一个。
+# best-effort，失败不影响安装（脚本里已经写了 sh 的绝对路径，缺了就缺了）。
+if [ ! -e /var/jb/usr/bin/sh ] && [ -x /var/jb/usr/bin/dash ]; then
+    ln -sf /var/jb/usr/bin/dash /var/jb/usr/bin/sh 2>/dev/null || true
+fi
+
 # node 可执行
 # node 在 App bundle 里（真机上只有 bundle 内的二进制能被执行）
 for _n in "$JB/Applications/DSH.app/runtime/node" "$D/bin/node"; do

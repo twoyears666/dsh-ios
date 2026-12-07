@@ -14,10 +14,21 @@
 - rootless 越狱（Dopamine，iOS 16.1.1），前缀 `/var/jb`
 - 无 Electron、无 X11、无图形界面
 - **内存受限**：iPhone 通常 3–4 GB，iPad 4–8 GB
-- **写脚本时 shebang 用 `#!/usr/bin/env sh`**，别硬编码 `#!/bin/sh` 或
-  `#!/bin/bash`。shebang 是**内核**解析的，`libiosexec` 那种 dylib 拦截
-  管不到 —— 路径不对就是 ENOENT。本包自带的所有入口（`dsh`、`pnpm`、
-  `node` 等）都用 `env sh`。
+- **写脚本时 shebang 必须用 `#!/var/jb/usr/bin/sh`**。
+  iOS 的系统根是**封印的只读卷，本来就不带 shell** —— `/bin/` 里只有
+  `df`、`ps` 之类，`/bin/sh` **不存在**，`/bin/bash` 也不存在。
+  shell 都在越狱前缀下：`/var/jb/usr/bin/{sh,dash,bash,zsh}`。
+
+  为什么这个坑特别隐蔽：
+
+  | 调用方 | 行为 |
+  |---|---|
+  | bash / zsh | 链接了 libiosexec，会自己重写 shebang 的解释器路径 → `#!/bin/sh` 也能跑 |
+  | Node `child_process.spawn()` | 裸 `posix_spawn`，**没有这层拦截** → `ENOENT` |
+
+  所以同一个脚本，终端里手跑没问题，agent 用工具 spawn 就 ENOENT。
+  别用 `#!/bin/sh`，也别用 `#!/usr/bin/env sh`（`env` 还要靠 PATH，
+  多一层失败可能）。
 
 ## 内存与性能约束（重要）
 
@@ -32,23 +43,25 @@
 > 只记「已修好、已发布」的事实。**下面这些点不是待办**，不要为了它们
 > 再做绕过、降级或兼容处理 —— 那样只会引入新问题。
 
-### 1.0.12
-- 修：`pnpm install` 跑到需要 shell 脚本的环节会失败 —— pnpm 发行版
-  自带的 5 个脚本是 `#!/bin/sh`，已统一改成 `#!/usr/bin/env sh`。
-- 修：本包所有入口（`dsh` / `dsh-ctl` / `dsh-doctor` / `dsh-url` /
-  `pnpm` / `node`）的 shebang 同样改成 `env sh`，不再硬编码 `/bin/sh`。
+### 1.0.13
+- 修：包内所有脚本的 shebang 统一成 `#!/var/jb/usr/bin/sh`（原来 13 处
+  写的是 `/bin/sh`、`/bin/bash` 或 `env sh`，在 rootless 上都不存在）。
+  这是 `dsh plugin add` 报 `spawn pnpm ENOENT` 的根因 —— 不是 PATH 问题。
+- 变更：`Depends` 增加 `dash`，保证 `/var/jb/usr/bin/sh` 一定在。
+- 新增：构建期断言，包内不允许出现指向不存在路径的 shebang。
 
 ### 1.0.11
-- 修：`pnpm` 也会 `bus error`（原因同上，CS_DEBUGGED 不继承）——
-  pnpm wrapper 现在同样默认注入 `--jitless`。
+- 修：`pnpm` / `dsh` / `dsh-doctor` 都会 `bus error` —— 全部默认注入
+  `--jitless`（`DSH_NODE_JIT=1` 可关）。根因是 **CS_DEBUGGED 不会从父进程
+  继承**，所以哪怕内核自己带 JIT 跑，它 fork 出来的子 node 照样没权限。
 - 变更：`com.twoyears.node` 的显示名和描述不再带 dsh，改成通用的
   「Node.js runtime」。
 
 ### 1.0.10
 - 内核启动改成「先试 JIT，不行自动回退 `--jitless`」。JIT 可用时内核更快；
   不可用时行为和以前完全一样，不会启动失败。
-- 试过失败会写标记 `cache/jit-unsupported`，以后不再尝试（省掉每次启动
-  多等的 1.5 秒）。**想重新试 JIT，删掉这个文件再启动 App。**
+- 试过失败会写标记 `cache/jit-unsupported`，以后不再尝试。**想重新试 JIT，
+  删掉这个文件再启动 App。**
 
 ## 可用命令
 
