@@ -163,6 +163,10 @@ if [ -d "$PNPM_SRC" ]; then
           "$JB/usr/lib/dsh/libexec/pnpm/README.md"
     # 确保没有 .node
     find "$JB/usr/lib/dsh/libexec/pnpm" -name '*.node' -delete 2>/dev/null || true
+    # pnpm 自带的 shell 脚本是 #!/bin/sh，shebang 由内核解析，
+    # rootless 上路径不对就是 ENOENT → 统一改成 /usr/bin/env sh
+    python3 "$HERE/scripts/fix-pnpm-shebang.py" "$JB/usr/lib/dsh/libexec/pnpm"
+
     # 真的跑一次 —— 光看文件在不算数。
     # 之前 CI 只带 wrapper 不带本体，pnpm 是空壳（exit 69），
     # 而没有任何检查发现它，直到用户报「pnpm 缺失」。

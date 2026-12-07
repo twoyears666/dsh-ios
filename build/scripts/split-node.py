@@ -51,7 +51,7 @@ NODE_CMD_REL = 'var/jb/usr/bin/node'
 
 # wrapper 而不是符号链接：链接在 bundle 被删/重装时会悬空，而且出问题时
 # 没法给一句人话提示。
-NODE_CMD = """#!/bin/sh
+NODE_CMD = """#!/usr/bin/env sh
 # node —— Node.js 运行时（由 com.twoyears.node 提供）
 #
 # 真正的二进制在 DSH.app/runtime/node —— iOS 只允许 App exec **自己

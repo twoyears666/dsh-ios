@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/usr/bin/env sh
 # dsh-doctor —— 安装后自检
 D=/var/jb/usr/lib/dsh
 # node 优先用 App bundle 里那份：

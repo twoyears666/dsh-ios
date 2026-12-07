@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/usr/bin/env sh
 # dsh —— DeepSeek Harness 入口（rootless /var/jb）
 #
 # 关键：必须带 --expose-internals。

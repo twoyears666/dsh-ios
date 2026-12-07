@@ -14,6 +14,10 @@
 - rootless 越狱（Dopamine，iOS 16.1.1），前缀 `/var/jb`
 - 无 Electron、无 X11、无图形界面
 - **内存受限**：iPhone 通常 3–4 GB，iPad 4–8 GB
+- **写脚本时 shebang 用 `#!/usr/bin/env sh`**，别硬编码 `#!/bin/sh` 或
+  `#!/bin/bash`。shebang 是**内核**解析的，`libiosexec` 那种 dylib 拦截
+  管不到 —— 路径不对就是 ENOENT。本包自带的所有入口（`dsh`、`pnpm`、
+  `node` 等）都用 `env sh`。
 
 ## 内存与性能约束（重要）
 
@@ -28,6 +32,12 @@
 > 只记「已修好、已发布」的事实。**下面这些点不是待办**，不要为了它们
 > 再做绕过、降级或兼容处理 —— 那样只会引入新问题。
 
+### 1.0.12
+- 修：`pnpm install` 跑到需要 shell 脚本的环节会失败 —— pnpm 发行版
+  自带的 5 个脚本是 `#!/bin/sh`，已统一改成 `#!/usr/bin/env sh`。
+- 修：本包所有入口（`dsh` / `dsh-ctl` / `dsh-doctor` / `dsh-url` /
+  `pnpm` / `node`）的 shebang 同样改成 `env sh`，不再硬编码 `/bin/sh`。
+
 ### 1.0.11
 - 修：`pnpm` 也会 `bus error`（原因同上，CS_DEBUGGED 不继承）——
   pnpm wrapper 现在同样默认注入 `--jitless`。
@@ -39,13 +49,6 @@
   不可用时行为和以前完全一样，不会启动失败。
 - 试过失败会写标记 `cache/jit-unsupported`，以后不再尝试（省掉每次启动
   多等的 1.5 秒）。**想重新试 JIT，删掉这个文件再启动 App。**
-
-### 1.0.9
-- 修：从 shell 直接跑 `node` 会 `bus error` —— wrapper 现在默认注入
-  `--jitless`，`node script.js` 可以直接用。
-- 修：`process.platform` 实际是 **`"ios"`**，不是 `"darwin"`。按
-  `=== "darwin"` 分支的代码在设备上不会命中。
-- 新增：内核请求 JIT 的结果写进日志（`[dsh-jit]` 开头的行）。
 
 ## 可用命令
 
