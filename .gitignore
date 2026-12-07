@@ -27,3 +27,5 @@ node_modules/
 /tmp/
 .dsh-probe/
 python-ios/
+__pycache__/
+*.pyc
