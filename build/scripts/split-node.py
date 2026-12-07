@@ -48,6 +48,8 @@ NODE_REL = 'var/jb/Applications/DSH.app/runtime/node'
 # PATH 上的 node 命令。真正的二进制必须在 App bundle 里（iOS 只允许 App
 # exec 自己 bundle 内的二进制），所以这里放一个 wrapper 转过去。
 NODE_CMD_REL = 'var/jb/usr/bin/node'
+# JIT 授权 helper，和 node 真身同目录（iOS 只允许 exec 自己 bundle 内的二进制）
+JIT_EXEC_REL = 'var/jb/Applications/DSH.app/runtime/jit_exec'
 
 # wrapper 而不是符号链接：链接在 bundle 被删/重装时会悬空，而且出问题时
 # 没法给一句人话提示。
@@ -80,11 +82,25 @@ case " $* " in
     *" --jitless "*) exec "$NODE" "$@" ;;
 esac
 
-if [ "${DSH_NODE_JIT:-0}" = "1" ]; then
-    exec "$NODE" "$@"
-fi
-
-exec "$NODE" --jitless "$@"
+# 有 jit_exec 就走它：它会暂停着起进程、在 V8 初始化前请求越狱授权，
+# 成功就带 JIT 跑，失败自动回退 --jitless。这样 shell 里也能拿到 JIT。
+JIT_EXEC=/var/jb/Applications/DSH.app/runtime/jit_exec
+# DSH_NODE_JIT=0 强制 jitless；=1 跳过 helper 直接裸跑（自己负责）；
+# 未设置（默认）→ 有 helper 就用它，没有就 jitless
+case "${DSH_NODE_JIT:-auto}" in
+    0)
+        exec "$NODE" --jitless "$@"
+        ;;
+    1)
+        exec "$NODE" "$@"
+        ;;
+    *)
+        if [ -x "$JIT_EXEC" ]; then
+            exec "$JIT_EXEC" --fallback-jitless "$NODE" "$@"
+        fi
+        exec "$NODE" --jitless "$@"
+        ;;
+esac
 """
 
 NODE_CONTROL = """Package: com.twoyears.node
@@ -217,6 +233,20 @@ def main():
             os.rmdir(rt)
     except OSError:
         pass
+
+    # ---- 1.4 JIT 授权 helper（和 node 真身同目录）----
+    #
+    # 由 com.twoyears.node 分发：它是「让 node 能跑好」的一部分。
+    # 没有它也能工作（wrapper 回退 --jitless），只是慢。
+    jit_src = os.path.join(args.root, JIT_EXEC_REL)
+    if os.path.isfile(jit_src):
+        jit_dst = os.path.join(args.node_root, JIT_EXEC_REL)
+        os.makedirs(os.path.dirname(jit_dst), exist_ok=True)
+        shutil.move(jit_src, jit_dst)
+        os.chmod(jit_dst, 0o755)
+        print(f'  →    {jit_dst}（JIT 授权 helper）')
+    else:
+        print(f'  ⚠ 没有 {jit_src}，wrapper 将只能用 --jitless')
 
     # ---- 1.5 PATH 上的 node 命令 ----
     cmd = os.path.join(args.node_root, NODE_CMD_REL)

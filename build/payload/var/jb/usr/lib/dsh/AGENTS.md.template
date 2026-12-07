@@ -43,6 +43,12 @@
 > 只记「已修好、已发布」的事实。**下面这些点不是待办**，不要为了它们
 > 再做绕过、降级或兼容处理 —— 那样只会引入新问题。
 
+### 1.0.14
+- 新增：`jit_exec` —— JIT 授权 helper（在 App bundle 里，由
+  `com.twoyears.node` 分发）。从 shell 起的 `node` 现在也能拿到 JIT：
+  暂停着起进程 → 请求越狱授权 → SIGCONT，失败自动回退 `--jitless`。
+- 变更：`node` wrapper 默认走 helper；`DSH_NODE_JIT=0` 可强制 jitless。
+
 ### 1.0.13
 - 修：包内所有脚本的 shebang 统一成 `#!/var/jb/usr/bin/sh`（原来 13 处
   写的是 `/bin/sh`、`/bin/bash` 或 `env sh`，在 rootless 上都不存在）。
@@ -56,12 +62,6 @@
   继承**，所以哪怕内核自己带 JIT 跑，它 fork 出来的子 node 照样没权限。
 - 变更：`com.twoyears.node` 的显示名和描述不再带 dsh，改成通用的
   「Node.js runtime」。
-
-### 1.0.10
-- 内核启动改成「先试 JIT，不行自动回退 `--jitless`」。JIT 可用时内核更快；
-  不可用时行为和以前完全一样，不会启动失败。
-- 试过失败会写标记 `cache/jit-unsupported`，以后不再尝试。**想重新试 JIT，
-  删掉这个文件再启动 App。**
 
 ## 可用命令
 
@@ -81,10 +81,19 @@
   源码编（iOS 适配补丁在 `node24/scripts/ios-source-fixups.sh`），
   macos-15 arm64 宿主，`IOS_MIN=15.0`，标准 MAP_JIT 路径。
 
-#### node 和 pnpm 都必须带 `--jitless`
+#### node 的 JIT：有 helper 自动处理
 
-**两个 wrapper 都已经默认注入了**，所以你直接 `node script.js` /
-`pnpm install` 就行，不用自己加。
+`/var/jb/usr/bin/node` 这个 wrapper 会优先走
+`DSH.app/runtime/jit_exec` —— 它用 `POSIX_SPAWN_START_SUSPENDED` 把进程
+停在「已创建、V8 还没初始化」那一刻，向越狱请求 CS_DEBUGGED，成功就带
+JIT 跑，失败自动回退 `--jitless`。
+
+所以直接 `node script.js` 就行，**不用自己加 `--jitless`**。
+
+控制开关（一般不用碰）：
+
+    DSH_NODE_JIT=0   强制 jitless
+    DSH_NODE_JIT=1   跳过 helper，裸跑（自己负责，通常就是 bus error）
 
 原因：iOS 强制 W^X，只有带 `CS_DEBUGGED` 标志的进程才允许 JIT。
 越狱**不会**全局放开这个，只提供按进程授权的接口，而且必须在 V8
@@ -95,8 +104,8 @@
 JIT 跑，它 fork 出来的 `pnpm` / 子 node 照样没有 JIT 权限，一碰 JIT 页
 就是 bus error。
 
-想自己试 JIT：`DSH_NODE_JIT=1 node script.js`。除非该进程已被越狱
-授权，否则**大概率还是 bus error** —— 这不是 bug，不要试图修它。
+`pnpm` 没有走 helper（它的 wrapper 直接 `exec node --jitless`），
+所以 pnpm 一直是解释器模式 —— 能跑，只是慢。
 
 （dsh **内核**是另一回事：App 启动时会先请求 JIT，成功就带 JIT 跑，
 失败自动回退 `--jitless`。所以内核有没有 JIT 取决于设备，看日志里

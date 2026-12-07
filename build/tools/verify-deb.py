@@ -45,6 +45,8 @@ REQUIRED_FILES_NODE = [
     "var/jb/Applications/DSH.app/runtime/node",
     # PATH 上的 node 命令（wrapper，转给 bundle 里的真身）
     "var/jb/usr/bin/node",
+    # JIT 授权 helper（没有它 node 只能 --jitless）
+    "var/jb/Applications/DSH.app/runtime/jit_exec",
 ]
 
 EXECUTABLES = [
@@ -56,6 +58,7 @@ EXECUTABLES = [
 EXECUTABLES_NODE = [
     "var/jb/Applications/DSH.app/runtime/node",
     "var/jb/usr/bin/node",
+    "var/jb/Applications/DSH.app/runtime/jit_exec",
 ]
 
 # GUI 相关（可选，缺了只警告）

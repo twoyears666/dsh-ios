@@ -62,7 +62,7 @@ jobs:
           if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
             PKGVER="${GITHUB_REF_NAME#v}"     # 打 tag 时 tag 就是权威
           else
-            PKGVER="1.0.13"
+            PKGVER="1.0.14"
           fi
           echo "kernel=$KERNEL" >> "$GITHUB_OUTPUT"
           echo "pkgver=$PKGVER"  >> "$GITHUB_OUTPUT"
@@ -169,6 +169,37 @@ jobs:
             || { echo "❌ pty_helper 不是 arm64 Mach-O"; exit 1; }
           echo "✅ pty_helper 编译完成 ($(wc -c < "$OUT") 字节)"
 
+      - name: 编译 jit_exec（JIT 授权 helper）
+        run: |
+          # 从 shell 起的 node/pnpm 拿不到 JIT 授权（CS_DEBUGGED 不继承），
+          # 一碰 JIT 页就 SIGBUS。这个 helper 用 POSIX_SPAWN_START_SUSPENDED
+          # 精确停在「进程已创建、V8 还没初始化」那一刻，请求越狱授权，
+          # 再 SIGCONT 放行。失败就回退 --jitless。
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          SRC=build/shims/jit-exec/jit_exec.c
+          OUT=build/jit-exec/jit_exec
+          test -f "$SRC" || { echo "❌ 找不到 $SRC"; exit 1; }
+          mkdir -p build/jit-exec
+
+          xcrun --sdk iphoneos clang \
+            -isysroot "$SDK" \
+            -arch arm64 \
+            -miphoneos-version-min=14.0 \
+            -O2 -Wall \
+            -o "$OUT" "$SRC"
+          chmod 755 "$OUT"
+
+          file "$OUT"
+          file "$OUT" | grep -Eq 'Mach-O 64-bit (executable arm64|arm64 executable)' \
+            || { echo "❌ jit_exec 不是 arm64 Mach-O"; exit 1; }
+          echo "✅ jit_exec 编译完成 ($(wc -c < "$OUT") 字节)"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: jit-exec
+          path: build/jit-exec/jit_exec
+          if-no-files-found: error
+
       - uses: actions/upload-artifact@v4
         with:
           name: pty-helper
@@ -207,6 +238,12 @@ jobs:
         with:
           name: pty-helper
           path: build/pty-helper
+
+      - name: 下载 jit_exec
+        uses: actions/download-artifact@v4
+        with:
+          name: jit-exec
+          path: build/jit-exec
 
       - uses: actions/setup-node@v4
         with:
@@ -432,6 +469,21 @@ jobs:
           test "$VER" = "$PNPM_VERSION" \
             || { echo "❌ pnpm 版本不符（期望 $PNPM_VERSION）"; exit 1; }
           echo "✅ pnpm 可用"
+
+      - name: 装入 jit_exec
+        run: |
+          # 放进 App bundle —— 和 node 真身同目录。
+          # 为什么不放 /var/jb/usr/lib/dsh：iOS 只允许进程执行**自己 bundle 内**
+          # 的二进制（这是 node 当初挪进 bundle 的同一个原因）。
+          # 由 com.twoyears.node 包分发（它已经在往 bundle 里写 runtime/）。
+          SRC=build/jit-exec/jit_exec
+          test -f "$SRC" || { echo "❌ 缺 jit_exec artifact"; exit 1; }
+          DST=build/root/var/jb/Applications/DSH.app/runtime
+          mkdir -p "$DST"
+          install -m 755 "$SRC" "$DST/jit_exec"
+          file "$DST/jit_exec"
+          echo "✅ jit_exec 已装入 App bundle"
+          test -x "$DST/jit_exec" || { echo "❌ 没有可执行位"; exit 1; }
 
       - name: 断言真机回归点已修
         run: |
@@ -870,6 +922,9 @@ jobs:
           check('含 runtime/node', sum(1 for n in nm if n.lstrip('./') == NODE), 1)
           # PATH 上的 node 命令（wrapper）—— 没有它 agent 跑不了 `node`
           check('含 usr/bin/node', sum(1 for n in nm if n.lstrip('./') == NODECMD), 1)
+          check('含 jit_exec',
+                sum(1 for n in nm
+                    if n.lstrip('./') == 'var/jb/Applications/DSH.app/runtime/jit_exec'), 1)
           print(f'  条目总数: {len(nm)}')
 
           print('=== dsh 包 ===')
