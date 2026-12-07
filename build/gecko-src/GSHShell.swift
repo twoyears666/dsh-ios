@@ -66,9 +66,32 @@ public final class GSHShell: NSObject {
     }
 }
 
+// MARK: - 页面背景色回调
+
+/// 网页把自己的实际背景色报上来时调用。
+///
+/// 为什么需要：iOS 键盘弹起时，App 自己的视图会在下方露出来一块。
+/// 那块用的是 App 的背景色，而 dsh 的页面可能是白的 —— 露出来就是
+/// 一条突兀的黑边。原生拿不到网页的背景色（Gecko 没暴露 evaluateJS），
+/// 所以让网页主动报：注入的 JS 给隐藏 iframe 设 `dshbg://<hex>`，
+/// 这里在子框架导航回调里拦下，转成一个 hex 字符串。
+///
+/// 用 UserDefaults 传：主程序和 appex 是**两个进程**，
+/// 静态变量跨不过去；UserDefaults 在同一个 App 容器里是共享的。
+@objc(GSHBackgroundColor)
+public final class GSHBackgroundColor: NSObject {
+    @objc public static let defaultsKey = "dsh.page.background"
+
+    /// 最近一次收到的页面背景色（hex，无 #）。没有则 nil。
+    @objc public static var current: String? {
+        UserDefaults.standard.string(forKey: defaultsKey)
+    }
+}
+
 // MARK: - 全屏 Gecko 视图控制器
 
-final class GSHShellViewController: UIViewController {
+final class GSHShellViewController: UIViewController,
+                                   NavigationDelegate {
 
     private let urlString: String
     private var session: GeckoSession?
@@ -107,6 +130,9 @@ final class GSHShellViewController: UIViewController {
             engineView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
         ])
 
+        // 挂导航委托：用来拦截 dshbg:// 这个「页面背景色上报」通道
+        s.navigationDelegate = self
+
         NSLog("[gecko-shell] 加载 %@", urlString)
         s.load(urlString)
     }
@@ -126,4 +152,26 @@ final class GSHShellViewController: UIViewController {
     // 全屏：不要状态栏，也不要把系统手势挤进来
     override var prefersStatusBarHidden: Bool { true }
     override var preferredScreenEdgesDeferringSystemGestures: UIRectEdge { .all }
+
+    // MARK: - NavigationDelegate
+
+    /// 拦截页面背景色上报（`dshbg://<hex>`）。
+    ///
+    /// 注入的 JS 在隐藏 iframe 上设这个 src，所以它是一次**子框架**导航。
+    /// 拦下并拒绝，同时把颜色写进共享 UserDefaults，主程序读它去填
+    /// 键盘下方那块区域。
+    func onSubframeLoadRequest(session: GeckoSession,
+                               request: LoadRequest) async -> AllowOrDeny {
+        let uri = request.uri
+        guard uri.hasPrefix("dshbg://") else { return .allow }
+        let hex = String(uri.dropFirst("dshbg://".count))
+        // 只接受 6 位十六进制，避免脏数据被当颜色用
+        if hex.count == 6, hex.allSatisfy({ $0.isHexDigit }) {
+            if UserDefaults.standard.string(forKey: GSHBackgroundColor.defaultsKey) != hex {
+                UserDefaults.standard.set(hex, forKey: GSHBackgroundColor.defaultsKey)
+                NSLog("[gecko-shell] 页面背景色 %@", hex)
+            }
+        }
+        return .deny
+    }
 }

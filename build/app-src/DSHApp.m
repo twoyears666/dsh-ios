@@ -181,11 +181,18 @@ static NSInteger DSHProbeStatus(void) {
 @implementation DSHKeyboardContainerVC {
     /// 键盘遮挡的高度（0 表示没有键盘）。只在子视图布局时用。
     CGFloat _keyboardInset;
+    /// 已经应用过的网页背景色（hex）。避免重复设置触发无谓动画。
+    NSString *_lastBgHex;
+    /// 轮询网页背景色的定时器。
+    NSTimer *_bgTimer;
 }
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.view.backgroundColor = [UIColor blackColor];
+    // 初值用深色（和 dsh 默认主题接近）。真正的颜色由
+    // -syncPageBackground 从网页上报的值里取 —— 键盘弹起后下方露出来的
+    // 就是这块，写死成黑的话 dsh 是白底时会露出一条黑边。
+    self.view.backgroundColor = [UIColor colorWithRed:0.043 green:0.055 blue:0.078 alpha:1.0];
 
     if (self.content != nil) {
         [self addChildViewController:self.content];
@@ -212,10 +219,51 @@ static NSInteger DSHProbeStatus(void) {
            selector:@selector(keyboardWillHide:)
                name:UIKeyboardWillHideNotification
              object:nil];
+
+    // 每 0.5 秒同步一次网页背景色（跨进程只能轮询，见 syncPageBackground）
+    _bgTimer = [NSTimer scheduledTimerWithTimeInterval:0.5
+                                                target:self
+                                              selector:@selector(syncPageBackground)
+                                              userInfo:nil
+                                               repeats:YES];
+    // 让定时器在滚动等 RunLoop 模式下也走，否则页面滚动时颜色不更新
+    [[NSRunLoop mainRunLoop] addTimer:_bgTimer forMode:NSRunLoopCommonModes];
 }
 
 - (void)dealloc {
     [[NSNotificationCenter defaultCenter] removeObserver:self];
+    [_bgTimer invalidate];
+    _bgTimer = nil;
+}
+
+/// 从网页上报的值里同步背景色。
+///
+/// 通道：注入的 JS 给隐藏 iframe 设 `dshbg://<hex>`，Gecko 侧的
+/// GSHShellViewController 在子框架导航回调里拦下，写进共享
+/// UserDefaults（键 `dsh.page.background`）。主程序和 appex 是两个进程，
+/// 静态变量跨不过去，UserDefaults 在同一个 App 容器里是共享的。
+///
+/// 为什么用轮询而不是通知：UserDefaults 的跨进程变更通知在 iOS 上
+/// 不可靠（KVO 只在同进程内触发），而这里只是每 0.5 秒读一个短字符串，
+/// 开销可以忽略。
+- (void)syncPageBackground {
+    NSString *hex = [[NSUserDefaults standardUserDefaults]
+                     stringForKey:@"dsh.page.background"];
+    if (hex.length != 6) return;
+    if ([hex isEqualToString:_lastBgHex]) return;
+
+    unsigned int v = 0;
+    if (![[NSScanner scannerWithString:hex] scanHexInt:&v]) return;
+
+    _lastBgHex = [hex copy];
+    UIColor *c = [UIColor colorWithRed:((v >> 16) & 0xFF) / 255.0
+                                 green:((v >> 8) & 0xFF) / 255.0
+                                  blue:(v & 0xFF) / 255.0
+                                 alpha:1.0];
+    // 动画过渡，避免主题切换时闪一下
+    [UIView animateWithDuration:0.2 animations:^{
+        self.view.backgroundColor = c;
+    }];
 }
 
 /// 按当前 _keyboardInset 摆放子视图。旋转后也要重算，所以放在 layout 里。
@@ -315,10 +363,31 @@ static NSInteger DSHProbeStatus(void) {
 
 @implementation DSHRootVC
 
+/// 上次记住的网页背景色（没有就用深色默认值）。
+///
+/// 供根视图和键盘容器共用 —— 两处颜色必须一致，否则键盘弹起/页面转场时
+/// 会看到明显的色块跳变。
++ (UIColor *)rememberedPageBackground {
+    NSString *hex = [[NSUserDefaults standardUserDefaults]
+                     stringForKey:@"dsh.page.background"];
+    unsigned int v = 0;
+    if (hex.length == 6 &&
+        [[NSScanner scannerWithString:hex] scanHexInt:&v]) {
+        return [UIColor colorWithRed:((v >> 16) & 0xFF) / 255.0
+                               green:((v >> 8) & 0xFF) / 255.0
+                                blue:(v & 0xFF) / 255.0
+                               alpha:1.0];
+    }
+    return [UIColor colorWithRed:0.043 green:0.055 blue:0.078 alpha:1.0];
+}
+
 - (void)viewDidLoad {
     [super viewDidLoad];
     DSHResetLog();
-    self.view.backgroundColor = [UIColor colorWithRed:0.043 green:0.055 blue:0.078 alpha:1.0];
+    // 和网页背景色保持一致。首次启动还没有上报值时用深色默认值；
+    // 之后每次启动沿用上次记住的颜色，避免「白底 dsh + 黑背景 App」
+    // 在启动瞬间闪一下。
+    self.view.backgroundColor = [DSHRootVC rememberedPageBackground];
 
     UIDevice *dev = [UIDevice currentDevice];
     DSHLog(@"========== 本次启动 ==========");

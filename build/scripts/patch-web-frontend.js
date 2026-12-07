@@ -267,7 +267,69 @@ if (fs.existsSync(indexPath)) {
     //   · 12 秒后 [data-dsh-boot] 还在  → 仍卡在启动遮罩，把遮罩文字带上
     //   · 不在了                        → 启动完成
     //   · 期间捕获到错误                 → 带上第一条错误
-    const bootProbe =
+    // 把 dsh 实际渲染出来的背景色报给原生 —— 原生用它填键盘弹起后露出来
+    // 的那块区域。不这么做的话，dsh 是白底时键盘下方会露出一条黑边
+    // （App 自己的背景色写死成黑的）。
+    //
+    // 通道：给隐藏 iframe 设 src = dshbg://<hex>。webview 会发一次导航请求，
+    // 原生在导航回调里拦下并取消。这条路不依赖任何原生注入 API
+    // （Gecko 封装没暴露 evaluateJS），Gecko / Safari / 任何 webview 都通用。
+    //
+    // 颜色解析用 1x1 canvas 兜底：不管 rgb() / rgba() / 新 CSS 语法，
+    // 填进 canvas 再读回来就是确定的 RGB，不用手写正则。
+    //
+    // 用模板字符串而不是逐行拼接：后者一旦在中间夹注释，注释会被当成
+    // 字符串内容拼进输出，产生非法 JS（踩过）。
+    const bgProbe = `
+var __bgLast="";
+function __bgHex(css){
+  try{
+    var cv=document.createElement("canvas");cv.width=cv.height=1;
+    var x=cv.getContext("2d");
+    x.clearRect(0,0,1,1);
+    // 先设哨兵色，再设目标色；还是哨兵色说明这个颜色解析不了
+    x.fillStyle="#010203";x.fillStyle=css;
+    if(x.fillStyle==="#010203")return null;
+    x.fillRect(0,0,1,1);
+    var d=x.getImageData(0,0,1,1).data;
+    if(d[3]<16)return null;
+    var h=function(v){var s=v.toString(16);return s.length<2?"0"+s:s};
+    return h(d[0])+h(d[1])+h(d[2]);
+  }catch(_){return null}
+}
+function __bgProbe(){
+  try{
+    var y=(window.innerHeight||1)-2;
+    var el=document.elementFromPoint(2,y)||document.body;
+    var hex=null,p=el;
+    while(p&&!hex){
+      var bg=getComputedStyle(p).backgroundColor;
+      if(bg&&bg!=="transparent"&&bg!=="rgba(0, 0, 0, 0)")hex=__bgHex(bg);
+      p=p.parentElement;
+    }
+    if(!hex)hex=__bgHex(getComputedStyle(document.body).backgroundColor);
+    if(!hex||hex===__bgLast)return;
+    __bgLast=hex;
+    var f=document.getElementById("__dsh_bg_frame");
+    if(!f){
+      f=document.createElement("iframe");f.id="__dsh_bg_frame";
+      f.style.cssText="display:none;width:0;height:0;border:0";
+      document.documentElement.appendChild(f);
+    }
+    f.src="dshbg://"+hex;
+  }catch(_){}
+}
+setTimeout(__bgProbe,600);
+setTimeout(__bgProbe,2000);
+try{
+  new MutationObserver(__bgProbe).observe(document.documentElement,
+    {attributes:true,attributeFilter:["class","data-theme","style"],subtree:true});
+}catch(_){}
+window.addEventListener("resize",__bgProbe);
+try{matchMedia("(prefers-color-scheme: dark)").addEventListener("change",__bgProbe)}catch(_){}
+`;
+
+    const bootProbe = bgProbe +
       'window.__DSH_BOOT_ERROR__=null;' +
       'window.addEventListener("error",function(e){' +
       'if(!window.__DSH_BOOT_ERROR__)window.__DSH_BOOT_ERROR__=' +
