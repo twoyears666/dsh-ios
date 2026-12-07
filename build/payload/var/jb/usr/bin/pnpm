@@ -20,4 +20,11 @@ for d in "$PNPM_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" "$npm_config_cache"; do
     mkdir -p "$d" 2>/dev/null || true
 done
 
-exec "$NODE" --expose-internals "$PNPM_CJS" "$@"
+# --jitless：和 /usr/bin/node 同一个原因 —— iOS 强制 W^X，只有带
+# CS_DEBUGGED 的进程才能 JIT，而 CS_DEBUGGED **不会**从父进程继承，
+# 所以哪怕内核自己带 JIT 跑，pnpm 这个子进程照样一碰 JIT 页就 SIGBUS。
+# 想自己试 JIT：DSH_NODE_JIT=1 pnpm ...
+if [ "${DSH_NODE_JIT:-0}" = "1" ]; then
+    exec "$NODE" --expose-internals "$PNPM_CJS" "$@"
+fi
+exec "$NODE" --jitless --expose-internals "$PNPM_CJS" "$@"

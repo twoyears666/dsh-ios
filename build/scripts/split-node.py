@@ -88,7 +88,7 @@ exec "$NODE" --jitless "$@"
 """
 
 NODE_CONTROL = """Package: com.twoyears.node
-Name: Node.js runtime (for DSH)
+Name: Node.js runtime
 Version: {version}
 Section: Development
 Priority: optional
@@ -96,12 +96,14 @@ Architecture: iphoneos-arm64
 Maintainer: twoyears <noreply@localhost>
 Installed-Size: {installed_kb}
 Description: Node.js {version} for jailbroken iOS (arm64)
- Standalone Node.js runtime used by DeepSeek Harness.
+ Standalone Node.js runtime for rootless jailbroken iOS.
  .
- Installed inside DSH.app because iOS only allows an app to execute
- binaries that live in its own bundle. This package is a dependency of
- com.twoyears.dsh -- install that instead of this one unless you know
- what you need.
+ Provides the `node` command on PATH.
+ .
+ The real binary lives inside an app bundle, because iOS only allows a
+ process to execute binaries that belong to its own bundle. /usr/bin/node
+ is a thin wrapper that forwards to it. Nothing else in this package is
+ tied to any particular app.
 """
 
 NODE_PRERM = """#!/bin/sh

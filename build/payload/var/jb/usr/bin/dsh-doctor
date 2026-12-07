@@ -19,7 +19,8 @@ echo "=== dsh-doctor ==="
 
 # 2) node
 if [ -x "$NODE" ]; then
-    V=$("$NODE" -v 2>/dev/null || echo "?")
+    # --jitless：同上，不带到设备上会 SIGBUS，-v 也起不来
+    V=$("$NODE" --jitless -v 2>/dev/null || echo "?")
     ok "node 可执行（$V）"
     case "$V" in
         v24.*|v25.*|v26.*) ok "node 版本满足 >= 24.9.0" ;;
@@ -45,7 +46,7 @@ grep -q 'dsh-iOS shim' "$D/node_modules/node-addon-require-builtin/lib/index.js"
 
 # 6) internal modules（shim 的核心能力）
 if [ -x "$NODE" ]; then
-    if "$NODE" --expose-internals -e '
+    if "$NODE" --jitless --expose-internals -e '
         const {createRequire}=require("node:module");
         const r=createRequire(process.cwd()+"/x.js");
         r("internal/modules/esm/loader");

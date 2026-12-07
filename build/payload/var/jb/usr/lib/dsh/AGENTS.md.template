@@ -28,6 +28,12 @@
 > 只记「已修好、已发布」的事实。**下面这些点不是待办**，不要为了它们
 > 再做绕过、降级或兼容处理 —— 那样只会引入新问题。
 
+### 1.0.11
+- 修：`pnpm` 也会 `bus error`（原因同上，CS_DEBUGGED 不继承）——
+  pnpm wrapper 现在同样默认注入 `--jitless`。
+- 变更：`com.twoyears.node` 的显示名和描述不再带 dsh，改成通用的
+  「Node.js runtime」。
+
 ### 1.0.10
 - 内核启动改成「先试 JIT，不行自动回退 `--jitless`」。JIT 可用时内核更快；
   不可用时行为和以前完全一样，不会启动失败。
@@ -40,10 +46,6 @@
 - 修：`process.platform` 实际是 **`"ios"`**，不是 `"darwin"`。按
   `=== "darwin"` 分支的代码在设备上不会命中。
 - 新增：内核请求 JIT 的结果写进日志（`[dsh-jit]` 开头的行）。
-
-### 1.0.8
-- 新增：App 启动时探测 node 各候选路径，结果写进 `logs/minimal.log`
-  的 `---- node 路径探测 ----` 段。纯诊断，不影响功能。
 
 ## 可用命令
 
@@ -58,16 +60,24 @@
   由独立包 `com.twoyears.node` 提供（`com.twoyears.dsh` 依赖它）。
   二进制来源：`github.com/yitenchen123/dsh-ios`，tag `node24-exp`，
   资产 `node-v24.19.0-iphoneos-arm64-jit`。
+  **编译**在同一仓库的 `exp/node24` 分支 —— workflow
+  `.github/workflows/node24-jit.yml`，从上游 `nodejs/node` 的 v24.19.0
+  源码编（iOS 适配补丁在 `node24/scripts/ios-source-fixups.sh`），
+  macos-15 arm64 宿主，`IOS_MIN=15.0`，标准 MAP_JIT 路径。
 
-#### node 必须带 `--jitless`
+#### node 和 pnpm 都必须带 `--jitless`
 
-**wrapper 已经默认注入了**，所以你直接 `node script.js` 就行，
-不用自己加。
+**两个 wrapper 都已经默认注入了**，所以你直接 `node script.js` /
+`pnpm install` 就行，不用自己加。
 
 原因：iOS 强制 W^X，只有带 `CS_DEBUGGED` 标志的进程才允许 JIT。
 越狱**不会**全局放开这个，只提供按进程授权的接口，而且必须在 V8
 初始化之前授权 —— 从 shell 直接起 node 时没人授权，V8 一碰 JIT 页
 就 SIGBUS（终端显示 `zsh: bus error  node`）。
+
+关键点：**CS_DEBUGGED 不会从父进程继承**。所以哪怕 dsh 内核自己带
+JIT 跑，它 fork 出来的 `pnpm` / 子 node 照样没有 JIT 权限，一碰 JIT 页
+就是 bus error。
 
 想自己试 JIT：`DSH_NODE_JIT=1 node script.js`。除非该进程已被越狱
 授权，否则**大概率还是 bus error** —— 这不是 bug，不要试图修它。

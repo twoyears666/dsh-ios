@@ -110,9 +110,19 @@ fi
 
 # 拼最终参数：档位参数 + sqlite + expose-internals
 # 注意 $TIER_ARGS 故意不加引号 —— 需要拆成多个 argv
+# --jitless：iOS 强制 W^X，只有带 CS_DEBUGGED 的进程才能 JIT，而这个标志
+# **不会**从父进程继承 —— 从 shell 起的 node 一碰 JIT 页就 SIGBUS
+# （`zsh: bus error`）。和 /usr/bin/node、/usr/bin/pnpm 同一处理。
+# 想自己试 JIT：DSH_NODE_JIT=1 dsh ...
+if [ "${DSH_NODE_JIT:-0}" = "1" ]; then
+    NOJIT=""
+else
+    NOJIT="--jitless"
+fi
+
 run_dsh() {
     # shellcheck disable=SC2086
-    "$NODE" $TIER_ARGS $TIER_SQLITE_ARGS $DSH_NODE_FLAGS --expose-internals "$BIN" "$@"
+    "$NODE" $NOJIT $TIER_ARGS $TIER_SQLITE_ARGS $DSH_NODE_FLAGS --expose-internals "$BIN" "$@"
 }
 
 # 起 web 时：输出同时进终端和日志。
@@ -133,7 +143,7 @@ case "$1" in
         #
         # 不用 tee（PIPESTATUS 是 bash 专有，本脚本是 #!/bin/sh）。
         # 改用：后台写日志 + 前台 tail -f 回显，退出码从 wait 拿。
-        "$NODE" $TIER_ARGS $TIER_SQLITE_ARGS $DSH_NODE_FLAGS \
+        "$NODE" $NOJIT $TIER_ARGS $TIER_SQLITE_ARGS $DSH_NODE_FLAGS \
              --expose-internals "$BIN" "$@" >>"$LOG" 2>&1 &
         DSHPID=$!
         printf '%s\n' "$DSHPID" >"$PIDFILE" 2>/dev/null || true
