@@ -44,17 +44,16 @@
 > 再做绕过、降级或兼容处理 —— 那样只会引入新问题。
 
 ### 1.0.17
-- 修：`node`（不带 `--jitless` 时）会 `zsh: killed` —— 因为 1.0.14 起
-  wrapper 默认走 `jit_exec` 开 JIT，而 JIT 真开起来后 V8 内存暴涨，
-  被 jetsam 直接 SIGKILL。
-- 变更：`jit_exec` 改成**显式启用**（`DSH_NODE_JIT=jit`），默认回到
-  `--jitless`。**不要给 node 开 JIT** —— 详见上面那张表。
+- 修：`node` 开 JIT 后被 `zsh: killed` —— 根因是 node 二进制**缺
+  `com.apple.developer.kernel.increased-memory-limit`**，被 jetsam 按
+  普通进程限额杀掉。postinst 现在用 App 的 entitlements 给它重签。
+- 变更：node 默认恢复成**开 JIT**（之前误判成「JIT 内存暴涨」而退回
+  `--jitless`，那是把降级当成修复）。`DSH_NODE_JIT=0` 可强制 jitless。
 
 ### 1.0.15
 - 修：`plugin_manager` 的 `install_bundle` 失败（`spawn pnpm EPERM`）——
-  `/usr/bin/pnpm` 改成**编译好的 Mach-O** 入口。iOS 上从 Node 的
-  `child_process.spawn()` 无法 exec 脚本，而 plugin_manager 正是这么起
-  pnpm 的。**`dsh plugin add` 现在可用。**
+  `/usr/bin/pnpm` 改成编译好的 Mach-O 入口。iOS 上从 Node 的
+  `child_process.spawn()` 无法 exec 脚本。**`dsh plugin add` 现在可用。**
 - 修：`jit_exec` 从未被签名，从 Node spawn 时报 `EBADEXEC(-85)`。
   postinst 现在给它和 pnpm 都做 ldid 伪签。
 
@@ -90,25 +89,29 @@ iOS 上从 Node 的 `child_process.spawn()` 去 exec 一个脚本会被 AMFI 拒
 顺带：Mach-O 未签名同样会被拒（`EBADEXEC` / `Unknown system error -85`），
 所以 `jit_exec` 和 `pnpm` 都由 postinst 用 ldid 伪签。
 
-#### node 默认就是 `--jitless`
+#### node 默认开 JIT（你不用管）
 
-`/var/jb/usr/bin/node` 默认给 node 加 `--jitless`，**你不用自己加**。
+`/var/jb/usr/bin/node` 默认走 `jit_exec`：暂停着起进程 → 请求越狱授权
+→ `SIGCONT` 放行。开不起来会自动回退 `--jitless`，不会失败。
 
-**不要试图给 node 开 JIT。** 真机实测两种失败方式：
+控制开关（一般不用碰）：
 
-| 情况 | 现象 |
-|---|---|
-| JIT 没授权 | `bus error`（SIGBUS） |
-| JIT 授权成功 | `zsh: killed`（jetsam 的 SIGKILL —— 内存暴涨被杀） |
+    DSH_NODE_JIT=0   强制 --jitless（最省内存，慢）
+    DSH_NODE_JIT=1   裸跑，不加 --jitless（通常 bus error）
 
-第二种更难查，看起来像随机崩溃。所以默认走解释器模式：
-慢，但稳。
+##### 如果遇到 `zsh: killed`
 
-控制开关（除非在排查问题，否则别碰）：
+这不是 JIT 坏了。iOS 的 jetsam 按**进程的 entitlement** 决定内存上限，
+node 需要和 App 同一套 entitlements —— 关键是：
 
-    DSH_NODE_JIT=jit  用 jit_exec 尝试开 JIT（可能被杀）
-    DSH_NODE_JIT=1    裸跑，不加 --jitless（通常 bus error）
-    DSH_NODE_JIT=0    强制 --jitless（等同默认）
+    com.apple.developer.kernel.increased-memory-limit
+
+缺了它，node 开 JIT 后内存一涨就被 SIGKILL，终端显示 `zsh: killed`。
+postinst 会用 App 的 entitlements 给 node 重签，正常情况下不需要你管。
+
+排查时可以对照：由 App 拉起的内核带 JIT 跑得好好的（App 有这套
+entitlement），而 shell 里的 node 被杀 —— 同样的内存开销，一个活一个死。
+那就是签名问题，不是 JIT 问题。
 
 原因：iOS 强制 W^X，只有带 `CS_DEBUGGED` 标志的进程才允许 JIT。
 越狱**不会**全局放开这个，只提供按进程授权的接口，而且必须在 V8

@@ -82,33 +82,38 @@ case " $* " in
     *" --jitless "*) exec "$NODE" "$@" ;;
 esac
 
-# ## 为什么默认**不用** jit_exec
+# ## JIT 与内存：`zsh: killed` 的真正原因
 #
-# 曾经默认走 jit_exec（它会开 JIT）。真机上表现为 `zsh: killed` ——
-# 不是 bus error，是 jetsam 的 SIGKILL：JIT 一旦真的开起来，V8 的
-# 内存占用会显著上升，在 iPad 上容易撞到内存上限被系统直接杀掉。
+# 曾经观察到「开 JIT 的 node 被 zsh 报 killed」，一度误判成
+# 「JIT 让 V8 内存暴涨」。真正的根因是 **entitlement**：
 #
-# 「没授权 → bus error」和「授权成功 → 内存暴涨被杀」是两种完全不同的
-# 失败，后者更难查（看起来像随机崩溃）。所以默认回到最稳的 --jitless，
-# jit_exec 改成显式启用。
+#   node 二进制缺少 com.apple.developer.kernel.increased-memory-limit
 #
-#   （默认）           node --jitless      稳定，慢
-#   DSH_NODE_JIT=jit   jit_exec 开 JIT    快，但可能因内存被杀
-#   DSH_NODE_JIT=1     裸跑（自己负责）    通常 bus error
-#   DSH_NODE_JIT=0     强制 --jitless     同默认
+# 这条 entitlement 是 iOS 上放宽 jetsam 内存上限的。App 有它（所以由
+# App 拉起的内核能带 JIT 跑得好好的），而从 shell 直接起的 node 没有 ——
+# 于是同样的 JIT 内存开销，App 不会被杀，node 会被杀。
+#
+# 修法不在 wrapper，而在打包：node 用**和 App 同一套 entitlements**
+# 签名（见 DEBIAN/postinst 的 ldid 部分）。
+#
+# 所以默认恢复成「优先开 JIT」：
+#
+#   （默认）           jit_exec 开 JIT（已签内存 entitlement）  快
+#   DSH_NODE_JIT=0     强制 --jitless                          慢但最省内存
+#   DSH_NODE_JIT=1     裸跑，不加 --jitless                     通常 bus error
 JIT_EXEC=/var/jb/Applications/DSH.app/runtime/jit_exec
-case "${DSH_NODE_JIT:-0}" in
-    jit)
-        if [ -x "$JIT_EXEC" ]; then
-            exec "$JIT_EXEC" --fallback-jitless "$NODE" "$@"
-        fi
-        echo "node: 没有 jit_exec，退回 --jitless" >&2
+case "${DSH_NODE_JIT:-jit}" in
+    0)
         exec "$NODE" --jitless "$@"
         ;;
     1)
         exec "$NODE" "$@"
         ;;
     *)
+        if [ -x "$JIT_EXEC" ]; then
+            exec "$JIT_EXEC" --fallback-jitless "$NODE" "$@"
+        fi
+        # 没有 helper 时只能用 jitless（否则必然 bus error）
         exec "$NODE" --jitless "$@"
         ;;
 esac

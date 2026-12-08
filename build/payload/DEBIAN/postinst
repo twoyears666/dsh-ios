@@ -135,10 +135,41 @@ if [ ! -e /var/jb/usr/bin/sh ] && [ -x /var/jb/usr/bin/dash ]; then
     ln -sf /var/jb/usr/bin/dash /var/jb/usr/bin/sh 2>/dev/null || true
 fi
 
-# node 可执行
-# node 在 App bundle 里（真机上只有 bundle 内的二进制能被执行）
+# ---------------------------------------------------------------- 3.92 node 签名
+#
+# node 在 App bundle 里（真机上只有 bundle 内的二进制能被执行）。
+#
+# **必须用 App 那套 entitlements 重签**，关键是这三条：
+#     com.apple.developer.kernel.increased-memory-limit
+#     com.apple.developer.kernel.extended-virtual-addressing
+#     com.apple.private.memorystatus
+#
+# 其中 increased-memory-limit 是 iOS 上放宽 jetsam 内存上限的那条。
+# 没有它，node 开 JIT 后内存一涨就被系统 SIGKILL ——
+# 终端里看到的是 `zsh: killed`，很容易被误判成「JIT 有问题」。
+#
+# 对照：由 App 拉起的内核带 JIT 跑得好好的（App 有这套 entitlement），
+# 而从 shell 直接起的 node 没有 —— 同样的内存开销，一个活一个死。
+#
+# 上游 node 二进制自带的是精简 entitlements（只有 allow-jit /
+# dynamic-codesigning 等），不含内存相关的，所以这里要覆盖重签。
 for _n in "$JB/Applications/DSH.app/runtime/node" "$D/bin/node"; do
-    [ -f "$_n" ] && chmod 755 "$_n" 2>/dev/null || true
+    [ -f "$_n" ] || continue
+    chmod 755 "$_n" 2>/dev/null || true
+    if command -v ldid >/dev/null 2>&1; then
+        _ent=""
+        [ -f "$JB/Applications/DSH.app/entitlements.plist" ] && _ent="$JB/Applications/DSH.app/entitlements.plist"
+        [ -n "$_ent" ] || { [ -f "$D/entitlements.plist" ] && _ent="$D/entitlements.plist"; }
+        if [ -n "$_ent" ]; then
+            if ldid -S"$_ent" "$_n" 2>/dev/null; then
+                echo "  node 已用 App entitlements 重签（含 increased-memory-limit）"
+            else
+                echo "  ⚠ node 重签失败（开 JIT 时可能被 jetsam 杀）"
+            fi
+        fi
+    else
+        echo "  ⚠ 无 ldid，node 无法重签（开 JIT 时可能被 jetsam 杀）"
+    fi
 done
 
 # ---------------------------------------------------------------- 3.93 pnpm 签名
