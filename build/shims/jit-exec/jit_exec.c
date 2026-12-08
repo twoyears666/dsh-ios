@@ -116,25 +116,45 @@ static void mark_jit_broken(void) {
  * （返回 0），但 jailbreakd 根本没收到请求。这时 JIT 并没有生效，
  * 放行后 V8 一碰 JIT 页就是 SIGBUS（信号 10）。
  *
- * 判据用 csflags：iOS 上可以通过 proc_pidinfo 的 PROC_PIDT_BSDINFO
- * 拿到进程的 cs_flags，其中 CS_DEBUGGED = 0x10000000。
- * 这个字段不需要 task port，普通进程就能读。
+ * 判据：csops(pid, CS_OPS_STATUS, &flags, sizeof(flags))
+ *   · 系统调用号 169（SYS_csops），iOS 上一直可用
+ *   · CS_OPS_STATUS = 0，返回进程当前的 cs_flags
+ *   · CS_DEBUGGED = 0x10000000
+ *
+ * ⚠ 不能用 <libproc.h> / proc_pidinfo —— 那是 macOS 私有头，
+ * iOS SDK 里没有（CI 编译会报 file not found）。
  */
-#include <libproc.h>
-#include <sys/proc_info.h>
+#include <sys/syscall.h>
 
+#ifndef CS_OPS_STATUS
+#define CS_OPS_STATUS 0
+#endif
 #ifndef CS_DEBUGGED
 #define CS_DEBUGGED 0x10000000
 #endif
+#ifndef SYS_csops
+#define SYS_csops 169
+#endif
+
+/*
+ * csops 在 iOS 的 libSystem 里是**导出的**，可以直接声明调用 ——
+ * 比走 syscall() 干净（后者在 macOS SDK 里已标记废弃，会报警告）。
+ */
+extern int csops(pid_t pid, unsigned int ops, void *useraddr,
+                 size_t usersize);
 
 static int process_is_debugged(pid_t pid) {
-    struct proc_bsdinfo info;
-    int n = proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof(info));
-    if (n != (int)sizeof(info)) {
-        /* 读不到就当作「无法确认」，不要因此误判为失败 */
+    uint32_t flags = 0;
+    int rc = csops(pid, CS_OPS_STATUS, &flags, sizeof(flags));
+    if (rc != 0) {
+        /*
+         * 读不到（权限不足 / 调用不支持）→ 当作「无法确认」，返回 1。
+         * 让后面的 800ms 存活检查去兜底 —— 那条路径已经验证过能准确
+         * 识别 SIGBUS，不会漏判。
+         */
         return 1;
     }
-    return (info.pbi_flags & CS_DEBUGGED) != 0;
+    return (flags & CS_DEBUGGED) != 0;
 }
 
 /* ---------------------------------------------------------------- 工具 */
