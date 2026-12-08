@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!--
+	  jit_exec 专用 entitlements。
+
+	  为什么不直接复用 App 的那套：App 是 GUI 应用，它需要的是
+	  图形/WebKit/内存相关的权限；而 jit_exec 要做的是「让 jailbreakd
+	  给某个 pid 打上 CS_DEBUGGED」，需要的是**进程操作**类权限。
+	  两套不重叠，混用就会出现「接口返回成功但实际没生效」。
+
+	  ⚠ 最关键的是 com.apple.security.exception.mach-lookup.global-name
+	  里的 com.opa334.jailbreakd —— 没有它，XPC 连不上 jailbreakd，
+	  jbclient_platform_set_process_debugged 会返回 0（发送成功）
+	  但服务端根本没收到请求。表现就是 JIT「授权成功」但 V8 一碰
+	  JIT 页就 SIGBUS（信号 10）。
+
+	  对照 Dopamine 自己的 BaseBin/jbctl/entitlements.plist ——
+	  它跑同样的接口，用的就是这一套。
+	-->
+
+	<!-- 进程操作权限：设置别的进程的调试标志靠它们 -->
+	<key>platform-application</key>
+	<true/>
+	<key>task_for_pid-allow</key>
+	<true/>
+	<key>com.apple.system-task-ports</key>
+	<true/>
+
+	<!-- 连 jailbreakd 的 XPC 服务（缺了它授权就是空转） -->
+	<key>com.apple.security.exception.mach-lookup.global-name</key>
+	<array>
+		<string>com.opa334.jailbreakd</string>
+	</array>
+
+	<!-- 越狱环境常规项 -->
+	<key>com.apple.private.security.no-container</key>
+	<true/>
+	<key>com.apple.private.security.no-sandbox</key>
+	<true/>
+	<key>com.apple.private.skip-library-validation</key>
+	<true/>
+	<key>com.apple.security.cs.disable-library-validation</key>
+	<true/>
+	<key>com.apple.security.cs.allow-jit</key>
+	<true/>
+	<key>com.apple.security.cs.allow-unsigned-executable-memory</key>
+	<true/>
+	<key>dynamic-codesigning</key>
+	<true/>
+	<key>run-unsigned-code</key>
+	<true/>
+	<key>get-task-allow</key>
+	<true/>
+</dict>
+</plist>

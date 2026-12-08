@@ -102,6 +102,9 @@ esac
 #   DSH_NODE_JIT=0     强制 --jitless                          慢但最省内存
 #   DSH_NODE_JIT=1     裸跑，不加 --jitless                     通常 bus error
 JIT_EXEC=/var/jb/Applications/DSH.app/runtime/jit_exec
+# 曾经验证过 JIT 真的不可用（接口说成功但进程立刻 SIGBUS）。
+# 有标记就直接走 jitless，不再每次多等 800ms 试一遍。
+JIT_BAD=/var/mobile/Media/deepseek-harness/cache/jit-broken
 case "${DSH_NODE_JIT:-jit}" in
     0)
         exec "$NODE" --jitless "$@"
@@ -110,10 +113,10 @@ case "${DSH_NODE_JIT:-jit}" in
         exec "$NODE" "$@"
         ;;
     *)
-        if [ -x "$JIT_EXEC" ]; then
+        if [ -x "$JIT_EXEC" ] && [ ! -f "$JIT_BAD" ]; then
             exec "$JIT_EXEC" --fallback-jitless "$NODE" "$@"
         fi
-        # 没有 helper 时只能用 jitless（否则必然 bus error）
+        # 没有 helper、或已知 JIT 不可用 → 只能 jitless
         exec "$NODE" --jitless "$@"
         ;;
 esac

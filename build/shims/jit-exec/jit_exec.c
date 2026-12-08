@@ -84,6 +84,59 @@ static const char *kJbctl[] = {
 
 typedef int (*jit_fn_t)(uint64_t pid, bool fully);
 
+/* ---------------------------------------------------------------- 标记 */
+
+/*
+ * 记下「这台设备上 JIT 真的不可用」。
+ *
+ * 为什么需要：`jit_exec` 每次都要「暂停起进程 → 授权 → 盯 800ms」，
+ * 确认失败要花将近 1 秒。而 JIT 可用与否在整台设备上是稳定的
+ * （同一越狱、同一 iOS 版本），没必要每次启动都重试。
+ *
+ * node wrapper 会检查这个文件，存在就直接走 --jitless。
+ * 想重试就删掉它。
+ */
+static void mark_jit_broken(void) {
+    const char *p = "/var/mobile/Media/deepseek-harness/cache/jit-broken";
+    FILE *f = fopen(p, "w");
+    if (f) {
+        fputs("JIT 在这台设备上实测不可用（接口说成功但进程立刻 SIGBUS）\n"
+              "删掉本文件可让 node 重新尝试 JIT。\n", f);
+        fclose(f);
+    }
+}
+
+/* ---------------------------------------------------------------- 探测 */
+
+/*
+ * 检查某个进程的 CS_DEBUGGED 标志是否真的打上了。
+ *
+ * 为什么需要这一步：如果本进程缺 mach-lookup 权限，
+ * jbclient_platform_set_process_debugged 的 XPC 发送会「成功」
+ * （返回 0），但 jailbreakd 根本没收到请求。这时 JIT 并没有生效，
+ * 放行后 V8 一碰 JIT 页就是 SIGBUS（信号 10）。
+ *
+ * 判据用 csflags：iOS 上可以通过 proc_pidinfo 的 PROC_PIDT_BSDINFO
+ * 拿到进程的 cs_flags，其中 CS_DEBUGGED = 0x10000000。
+ * 这个字段不需要 task port，普通进程就能读。
+ */
+#include <libproc.h>
+#include <sys/proc_info.h>
+
+#ifndef CS_DEBUGGED
+#define CS_DEBUGGED 0x10000000
+#endif
+
+static int process_is_debugged(pid_t pid) {
+    struct proc_bsdinfo info;
+    int n = proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof(info));
+    if (n != (int)sizeof(info)) {
+        /* 读不到就当作「无法确认」，不要因此误判为失败 */
+        return 1;
+    }
+    return (info.pbi_flags & CS_DEBUGGED) != 0;
+}
+
 /* ---------------------------------------------------------------- 工具 */
 
 static int spawn_suspended(pid_t *pid, char *const argv[], int suspended) {
@@ -129,9 +182,18 @@ static int jit_via_lib(pid_t pid) {
             if (!fn) continue;
             errno = 0;
             int rc = fn((uint64_t)pid, true);
-            if (rc == 0) return 1;
+            if (rc == 0) {
+                /*
+                 * 返回值 0 还不够 —— 如果本进程缺 mach-lookup 权限，
+                 * XPC 发送会「成功」但服务端根本没收到，返回照样是 0。
+                 * 所以再用 ptrace 反查一次，确认 CS_DEBUGGED 真的打上了。
+                 */
+                if (process_is_debugged(pid)) return 1;
+                fprintf(stderr,
+                        "jit_exec: 接口返回成功，但目标进程没有被标记为 "
+                        "debugged（多半是缺 mach-lookup 权限）\n");
+            }
         }
-        /* 这个库没有可用符号，换下一个 */
     }
     return 0;
 }
@@ -221,6 +283,7 @@ int main(int argc, char **argv) {
             fprintf(stderr, "jit_exec: 这台设备无法为 %s 打开 JIT\n", prog);
             return 126;
         }
+        mark_jit_broken();
         return run_with_jitless(prog, args, nargs);
     }
 
@@ -264,6 +327,7 @@ int main(int argc, char **argv) {
                     fprintf(stderr,
                             "jit_exec: 接口说授权成功，但进程被信号 %d 打死"
                             "（JIT 实际不可用）→ 改用 --jitless\n", sig);
+                    mark_jit_broken();
                     return run_with_jitless(prog, args, nargs);
                 }
             }

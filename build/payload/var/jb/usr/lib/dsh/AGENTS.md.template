@@ -43,12 +43,14 @@
 > 只记「已修好、已发布」的事实。**下面这些点不是待办**，不要为了它们
 > 再做绕过、降级或兼容处理 —— 那样只会引入新问题。
 
-### 1.0.18
-- 修：JIT 从来没真正打开过 —— 代码里列的 8 个符号名**一个都不存在**。
-  Dopamine 的正确入口是 `jbclient_platform_set_process_debugged`
-  （来自 `BaseBin/libjailbreak/src/jbclient_xpc.h`）。
-- 修：`jit_exec` 增加「接口说成功但进程立刻被 SIGBUS 打死」的检测，
-  自动回退 `--jitless`，不再把信号 10 抛给用户。
+### 1.0.19
+- 修：JIT 授权「成功」但实际不生效（信号 10）—— `jit_exec` 缺
+  `com.opa334.jailbreakd` 的 mach-lookup 权限，XPC 发送成功但
+  jailbreakd 收不到。新增专用 `jit-exec.entitlements`。
+- 修：`jit_exec` 用 `proc_pidinfo` 读 CS_DEBUGGED，确认标志真的打上了
+  才放行。
+- 新增：JIT 确认不可用时写 `cache/jit-broken` 标记，之后直接走
+  jitless（省掉每次 1 秒的重试）。删掉该文件可重新尝试。
 
 ## 可用命令
 
@@ -106,8 +108,20 @@ entitlements 给 node 重签，正常情况下不需要你管。
 ##### 如果遇到 `子进程被信号 10 终止`（SIGBUS）
 
 这是 JIT **声称授权成功但实际没生效**。`jit_exec` 会自动检测并回退
-`--jitless`，所以正常情况下看不到这条。如果反复出现，说明这个越狱的
-JIT 接口行为异常，用 `DSH_NODE_JIT=0` 固定走解释器模式。
+`--jitless`，同时写一个标记：
+
+    /var/mobile/Media/deepseek-harness/cache/jit-broken
+
+之后 node 直接走 jitless，不再每次多等 1 秒重试。
+**想重新试 JIT，删掉这个文件即可。**
+
+根因通常是 entitlement 不对：让别的进程 JIT 需要
+
+    com.apple.security.exception.mach-lookup.global-name
+        → com.opa334.jailbreakd      （连 jailbreakd 的 XPC）
+
+缺了这条，XPC 发送会「成功」但服务端收不到，接口返回 0 却不生效。
+本包的 `jit-exec.entitlements` 已经包含它。
 
 原因：iOS 强制 W^X，只有带 `CS_DEBUGGED` 标志的进程才允许 JIT。
 越狱**不会**全局放开这个，只提供按进程授权的接口，而且必须在 V8

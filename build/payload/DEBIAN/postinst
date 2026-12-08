@@ -210,9 +210,14 @@ JIT_EXEC="$JB/Applications/DSH.app/runtime/jit_exec"
 if [ -f "$JIT_EXEC" ]; then
     chmod 755 "$JIT_EXEC" 2>/dev/null || true
     if command -v ldid >/dev/null 2>&1; then
+        # ⚠ 必须用 jit_exec **专用**的 entitlements，不能用 App 那套。
+        # 它要连 jailbreakd 的 XPC 服务（com.opa334.jailbreakd），
+        # 而 App 那套里没有这条 mach-lookup —— 缺了它，XPC 发送成功但
+        # 服务端收不到，jit 接口返回 0 却不生效，V8 一碰 JIT 页就 SIGBUS。
         ENT=""
-        [ -f "$JB/Applications/DSH.app/entitlements.plist" ] && ENT="$JB/Applications/DSH.app/entitlements.plist"
-        [ -n "$ENT" ] || { [ -f "$D/entitlements.plist" ] && ENT="$D/entitlements.plist"; }
+        [ -f "$D/jit-exec.entitlements" ] && ENT="$D/jit-exec.entitlements"
+        [ -n "$ENT" ] || { [ -f "$JB/usr/lib/dsh/jit-exec.entitlements" ] && ENT="$JB/usr/lib/dsh/jit-exec.entitlements"; }
+        [ -n "$ENT" ] || { [ -f "$JB/Applications/DSH.app/entitlements.plist" ] && ENT="$JB/Applications/DSH.app/entitlements.plist"; }
         if [ -n "$ENT" ]; then
             ldid -S"$ENT" "$JIT_EXEC" 2>/dev/null \
                 && echo "  jit_exec 已伪签（含 no-sandbox）" \
