@@ -82,22 +82,33 @@ case " $* " in
     *" --jitless "*) exec "$NODE" "$@" ;;
 esac
 
-# 有 jit_exec 就走它：它会暂停着起进程、在 V8 初始化前请求越狱授权，
-# 成功就带 JIT 跑，失败自动回退 --jitless。这样 shell 里也能拿到 JIT。
+# ## 为什么默认**不用** jit_exec
+#
+# 曾经默认走 jit_exec（它会开 JIT）。真机上表现为 `zsh: killed` ——
+# 不是 bus error，是 jetsam 的 SIGKILL：JIT 一旦真的开起来，V8 的
+# 内存占用会显著上升，在 iPad 上容易撞到内存上限被系统直接杀掉。
+#
+# 「没授权 → bus error」和「授权成功 → 内存暴涨被杀」是两种完全不同的
+# 失败，后者更难查（看起来像随机崩溃）。所以默认回到最稳的 --jitless，
+# jit_exec 改成显式启用。
+#
+#   （默认）           node --jitless      稳定，慢
+#   DSH_NODE_JIT=jit   jit_exec 开 JIT    快，但可能因内存被杀
+#   DSH_NODE_JIT=1     裸跑（自己负责）    通常 bus error
+#   DSH_NODE_JIT=0     强制 --jitless     同默认
 JIT_EXEC=/var/jb/Applications/DSH.app/runtime/jit_exec
-# DSH_NODE_JIT=0 强制 jitless；=1 跳过 helper 直接裸跑（自己负责）；
-# 未设置（默认）→ 有 helper 就用它，没有就 jitless
-case "${DSH_NODE_JIT:-auto}" in
-    0)
+case "${DSH_NODE_JIT:-0}" in
+    jit)
+        if [ -x "$JIT_EXEC" ]; then
+            exec "$JIT_EXEC" --fallback-jitless "$NODE" "$@"
+        fi
+        echo "node: 没有 jit_exec，退回 --jitless" >&2
         exec "$NODE" --jitless "$@"
         ;;
     1)
         exec "$NODE" "$@"
         ;;
     *)
-        if [ -x "$JIT_EXEC" ]; then
-            exec "$JIT_EXEC" --fallback-jitless "$NODE" "$@"
-        fi
         exec "$NODE" --jitless "$@"
         ;;
 esac

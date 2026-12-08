@@ -43,6 +43,13 @@
 > 只记「已修好、已发布」的事实。**下面这些点不是待办**，不要为了它们
 > 再做绕过、降级或兼容处理 —— 那样只会引入新问题。
 
+### 1.0.17
+- 修：`node`（不带 `--jitless` 时）会 `zsh: killed` —— 因为 1.0.14 起
+  wrapper 默认走 `jit_exec` 开 JIT，而 JIT 真开起来后 V8 内存暴涨，
+  被 jetsam 直接 SIGKILL。
+- 变更：`jit_exec` 改成**显式启用**（`DSH_NODE_JIT=jit`），默认回到
+  `--jitless`。**不要给 node 开 JIT** —— 详见上面那张表。
+
 ### 1.0.15
 - 修：`plugin_manager` 的 `install_bundle` 失败（`spawn pnpm EPERM`）——
   `/usr/bin/pnpm` 改成**编译好的 Mach-O** 入口。iOS 上从 Node 的
@@ -50,12 +57,6 @@
   pnpm 的。**`dsh plugin add` 现在可用。**
 - 修：`jit_exec` 从未被签名，从 Node spawn 时报 `EBADEXEC(-85)`。
   postinst 现在给它和 pnpm 都做 ldid 伪签。
-
-### 1.0.14
-- 新增：`jit_exec` —— JIT 授权 helper（在 App bundle 里，由
-  `com.twoyears.node` 分发）。从 shell 起的 `node` 现在也能拿到 JIT：
-  暂停着起进程 → 请求越狱授权 → SIGCONT，失败自动回退 `--jitless`。
-- 变更：`node` wrapper 默认走 helper；`DSH_NODE_JIT=0` 可强制 jitless。
 
 ## 可用命令
 
@@ -89,19 +90,25 @@ iOS 上从 Node 的 `child_process.spawn()` 去 exec 一个脚本会被 AMFI 拒
 顺带：Mach-O 未签名同样会被拒（`EBADEXEC` / `Unknown system error -85`），
 所以 `jit_exec` 和 `pnpm` 都由 postinst 用 ldid 伪签。
 
-#### node 的 JIT：有 helper 自动处理
+#### node 默认就是 `--jitless`
 
-`/var/jb/usr/bin/node` 这个 wrapper 会优先走
-`DSH.app/runtime/jit_exec` —— 它用 `POSIX_SPAWN_START_SUSPENDED` 把进程
-停在「已创建、V8 还没初始化」那一刻，向越狱请求 CS_DEBUGGED，成功就带
-JIT 跑，失败自动回退 `--jitless`。
+`/var/jb/usr/bin/node` 默认给 node 加 `--jitless`，**你不用自己加**。
 
-所以直接 `node script.js` 就行，**不用自己加 `--jitless`**。
+**不要试图给 node 开 JIT。** 真机实测两种失败方式：
 
-控制开关（一般不用碰）：
+| 情况 | 现象 |
+|---|---|
+| JIT 没授权 | `bus error`（SIGBUS） |
+| JIT 授权成功 | `zsh: killed`（jetsam 的 SIGKILL —— 内存暴涨被杀） |
 
-    DSH_NODE_JIT=0   强制 jitless
-    DSH_NODE_JIT=1   跳过 helper，裸跑（自己负责，通常就是 bus error）
+第二种更难查，看起来像随机崩溃。所以默认走解释器模式：
+慢，但稳。
+
+控制开关（除非在排查问题，否则别碰）：
+
+    DSH_NODE_JIT=jit  用 jit_exec 尝试开 JIT（可能被杀）
+    DSH_NODE_JIT=1    裸跑，不加 --jitless（通常 bus error）
+    DSH_NODE_JIT=0    强制 --jitless（等同默认）
 
 原因：iOS 强制 W^X，只有带 `CS_DEBUGGED` 标志的进程才允许 JIT。
 越狱**不会**全局放开这个，只提供按进程授权的接口，而且必须在 V8
