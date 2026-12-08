@@ -29,19 +29,30 @@ static const char *kLibCandidates[] = {
     "/var/jb/basebin/libjailbreak.dylib",
 };
 
-// 不同越狱/不同版本暴露的符号名
+/*
+ * 符号名 —— 以 Dopamine 为准（这是本项目的主要目标越狱）。
+ *
+ * 正确的入口是 jbclient_platform_set_process_debugged(uint64_t pid, bool)，
+ * 来自 BaseBin/libjailbreak/src/jbclient_xpc.h。返回 0 表示成功。
+ *
+ * 之前这里列了 8 个「jbclient_jit_enable / jbdJITEnable / ...」之类的
+ * 猜测名字，**一个都不存在** —— 所以 JIT 从来没被真正打开过，
+ * 表现就是内核/子进程一碰 JIT 页就 SIGBUS。
+ *
+ * 后面几个是给其它越狱留的兼容项（palera1n / roothide 等），
+ * 签名都是「接收一个 pid」。
+ */
+typedef int (*DSHJITFunc)(uint64_t pid, bool fully);
+
 static const char *kSymbolCandidates[] = {
+    "jbclient_platform_set_process_debugged",   /* Dopamine（主目标） */
     "jbclient_jit_enable",
     "jbdJITEnable",
-    "jbdJITEnableProcess",
     "jbd_jit_enable",
     "jailbreakd_jit_enable",
     "enable_jit",
-    "JITEnable",
-    "jitEnable",
 };
 
-typedef int (*DSHJITFunc)(pid_t);
 
 @implementation DSHJIT
 
@@ -75,18 +86,18 @@ typedef int (*DSHJITFunc)(pid_t);
 + (BOOL)enableForPid:(pid_t)pid {
     NSMutableString *diag = [NSMutableString string];
 
-    // 1) 越狱提供的 JIT 接口
+    // 1. 越狱提供的 JIT 接口
     DSHJITFunc fn = [self findFunction:diag];
     if (fn != NULL) {
         errno = 0;
-        int rc = fn(pid);
+        int rc = fn((uint64_t)pid, true);
         [diag appendFormat:@"  调用 jit(pid=%d) → rc=%d errno=%d (%s)\n",
              pid, rc, errno, strerror(errno)];
         NSLog(@"[dsh-jit] %@", diag);
         if (rc == 0) return YES;
     }
 
-    // 2) 兜底：对自己用 ptrace(PT_TRACE_ME) 设 CS_DEBUGGED。
+    // 2. 兜底：对自己用 ptrace(PT_TRACE_ME) 设 CS_DEBUGGED。
     //    只对「当前进程」有效，对子进程没用，但聊胜于无，
     //    而且能说明这台设备是否允许这条老路。
     if (pid == 0 || pid == getpid()) {

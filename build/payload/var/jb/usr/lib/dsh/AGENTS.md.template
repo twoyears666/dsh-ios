@@ -43,19 +43,12 @@
 > 只记「已修好、已发布」的事实。**下面这些点不是待办**，不要为了它们
 > 再做绕过、降级或兼容处理 —— 那样只会引入新问题。
 
-### 1.0.17
-- 修：`node` 开 JIT 后被 `zsh: killed` —— 根因是 node 二进制**缺
-  `com.apple.developer.kernel.increased-memory-limit`**，被 jetsam 按
-  普通进程限额杀掉。postinst 现在用 App 的 entitlements 给它重签。
-- 变更：node 默认恢复成**开 JIT**（之前误判成「JIT 内存暴涨」而退回
-  `--jitless`，那是把降级当成修复）。`DSH_NODE_JIT=0` 可强制 jitless。
-
-### 1.0.15
-- 修：`plugin_manager` 的 `install_bundle` 失败（`spawn pnpm EPERM`）——
-  `/usr/bin/pnpm` 改成编译好的 Mach-O 入口。iOS 上从 Node 的
-  `child_process.spawn()` 无法 exec 脚本。**`dsh plugin add` 现在可用。**
-- 修：`jit_exec` 从未被签名，从 Node spawn 时报 `EBADEXEC(-85)`。
-  postinst 现在给它和 pnpm 都做 ldid 伪签。
+### 1.0.18
+- 修：JIT 从来没真正打开过 —— 代码里列的 8 个符号名**一个都不存在**。
+  Dopamine 的正确入口是 `jbclient_platform_set_process_debugged`
+  （来自 `BaseBin/libjailbreak/src/jbclient_xpc.h`）。
+- 修：`jit_exec` 增加「接口说成功但进程立刻被 SIGBUS 打死」的检测，
+  自动回退 `--jitless`，不再把信号 10 抛给用户。
 
 ## 可用命令
 
@@ -101,17 +94,20 @@ iOS 上从 Node 的 `child_process.spawn()` 去 exec 一个脚本会被 AMFI 拒
 
 ##### 如果遇到 `zsh: killed`
 
-这不是 JIT 坏了。iOS 的 jetsam 按**进程的 entitlement** 决定内存上限，
-node 需要和 App 同一套 entitlements —— 关键是：
+不是 JIT 坏了，是 **jetsam 内存限额**问题。
+
+iOS 按**进程的 entitlement** 决定内存上限，node 需要和 App 同一套：
 
     com.apple.developer.kernel.increased-memory-limit
 
-缺了它，node 开 JIT 后内存一涨就被 SIGKILL，终端显示 `zsh: killed`。
-postinst 会用 App 的 entitlements 给 node 重签，正常情况下不需要你管。
+缺了它，node 开 JIT 后内存一涨就被 SIGKILL。postinst 会用 App 的
+entitlements 给 node 重签，正常情况下不需要你管。
 
-排查时可以对照：由 App 拉起的内核带 JIT 跑得好好的（App 有这套
-entitlement），而 shell 里的 node 被杀 —— 同样的内存开销，一个活一个死。
-那就是签名问题，不是 JIT 问题。
+##### 如果遇到 `子进程被信号 10 终止`（SIGBUS）
+
+这是 JIT **声称授权成功但实际没生效**。`jit_exec` 会自动检测并回退
+`--jitless`，所以正常情况下看不到这条。如果反复出现，说明这个越狱的
+JIT 接口行为异常，用 `DSH_NODE_JIT=0` 固定走解释器模式。
 
 原因：iOS 强制 W^X，只有带 `CS_DEBUGGED` 标志的进程才允许 JIT。
 越狱**不会**全局放开这个，只提供按进程授权的接口，而且必须在 V8

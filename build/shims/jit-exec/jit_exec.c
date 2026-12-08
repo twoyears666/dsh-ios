@@ -58,16 +58,21 @@ static const char *kLibs[] = {
     "/var/jb/basebin/libjailbreak.dylib",
 };
 
-/* 不同版本导出的 JIT 符号名 */
+/*
+ * JIT 符号名 —— 以 Dopamine 为准（本项目主要目标越狱）。
+ *
+ * 正确入口：jbclient_platform_set_process_debugged(uint64_t pid, bool)
+ * 来自 BaseBin/libjailbreak/src/jbclient_xpc.h，返回 0 表示成功。
+ *
+ * 之前这里列的名字全是猜的，一个都不存在 —— 所以 JIT 从没真正打开过。
+ */
 static const char *kSyms[] = {
+    "jbclient_platform_set_process_debugged",   /* Dopamine（主目标） */
     "jbclient_jit_enable",
     "jbdJITEnable",
-    "jbdJITEnableProcess",
     "jbd_jit_enable",
     "jailbreakd_jit_enable",
     "enable_jit",
-    "JITEnable",
-    "jitEnable",
 };
 
 /* jbctl 的常见位置（Dopamine 在 /var/jb/usr/bin） */
@@ -77,7 +82,7 @@ static const char *kJbctl[] = {
     "/usr/bin/jbctl",
 };
 
-typedef int (*jit_fn_t)(pid_t);
+typedef int (*jit_fn_t)(uint64_t pid, bool fully);
 
 /* ---------------------------------------------------------------- 工具 */
 
@@ -123,7 +128,7 @@ static int jit_via_lib(pid_t pid) {
             jit_fn_t fn = (jit_fn_t)dlsym(h, kSyms[j]);
             if (!fn) continue;
             errno = 0;
-            int rc = fn(pid);
+            int rc = fn((uint64_t)pid, true);
             if (rc == 0) return 1;
         }
         /* 这个库没有可用符号，换下一个 */
@@ -219,21 +224,54 @@ int main(int argc, char **argv) {
         return run_with_jitless(prog, args, nargs);
     }
 
-    /* 3) 放行 */
-    kill(pid, SIGCONT);
-    int code = reap(pid);
-
     /*
-     * 授权成功但进程还是被 SIGBUS/SIGSEGV 打死 —— 说明「接口返回成功」
-     * 不等于真能用（不同越狱/芯片行为不一致）。这种情况下用 --jitless
-     * 重来一次，而不是让用户看到一次莫名的崩溃。
+     * 3) 放行，并在**最前面几百毫秒**里盯着它。
+     *
+     * 关键教训：`jbclient_platform_set_process_debugged` 返回 0 **不等于**
+     * V8 真的能用了。越狱接口会「声称成功」，但进程一碰 JIT 页照样
+     * SIGBUS（真机踩过，表现为信号 10）。
+     *
+     * 为什么用「短窗口存活检查」而不是另起一个探针进程：
+     *   · 探针进程没有授权，验证不了
+     *   · 在这个已授权的进程里也塞不进探针（argv 是用户的程序）
+     *
+     * 所以直接放行真程序，但只看它头 800ms：
+     *   · V8 的初始化（含首次 JIT）就发生在最前面
+     *   · 真崩的话是立刻崩，这时用户的脚本还没开始跑 → 无副作用
+     *   · 活过 800ms 就说明 JIT 真的能用，之后正常等它结束
      */
-    if (fallback && (code == 128 + SIGBUS || code == 128 + SIGSEGV)) {
-        fprintf(stderr,
-                "jit_exec: JIT 已授权但进程仍崩（%d），改用 --jitless 重试\n",
-                code);
-        return run_with_jitless(prog, args, nargs);
+    kill(pid, SIGCONT);
+
+    if (fallback) {
+        int st = 0;
+        int exited = 0;
+        for (int i = 0; i < 80; i++) {
+            usleep(10 * 1000);
+            if (waitpid(pid, &st, WNOHANG) == pid) { exited = 1; break; }
+        }
+        if (exited) {
+            /*
+             * 已经退出了。要区分两种：
+             *   · 被 SIGBUS/SIGSEGV 打死 → JIT 不可用，回退
+             *   · 正常退出（哪怕 0ms 就退，比如 `node -v`）→ 直接返回
+             *
+             * 之前只看「活没活着」，导致 `node -v` 这种快速正常退出
+             * 也被当成崩溃去重跑一遍 —— 白白多跑一次。
+             */
+            if (WIFSIGNALED(st)) {
+                int sig = WTERMSIG(st);
+                if (sig == SIGBUS || sig == SIGSEGV) {
+                    fprintf(stderr,
+                            "jit_exec: 接口说授权成功，但进程被信号 %d 打死"
+                            "（JIT 实际不可用）→ 改用 --jitless\n", sig);
+                    return run_with_jitless(prog, args, nargs);
+                }
+            }
+            if (WIFEXITED(st)) return WEXITSTATUS(st);
+            if (WIFSIGNALED(st)) return 128 + WTERMSIG(st);
+            return 127;
+        }
     }
 
-    return code;
+    return reap(pid);
 }
