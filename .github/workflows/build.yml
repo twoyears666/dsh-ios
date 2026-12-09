@@ -62,7 +62,7 @@ jobs:
           if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
             PKGVER="${GITHUB_REF_NAME#v}"     # 打 tag 时 tag 就是权威
           else
-            PKGVER="1.0.19"
+            PKGVER="1.0.20"
           fi
           echo "kernel=$KERNEL" >> "$GITHUB_OUTPUT"
           echo "pkgver=$PKGVER"  >> "$GITHUB_OUTPUT"
@@ -90,27 +90,26 @@ jobs:
 
       # Gecko 渲染层由 gecko-shell 仓库的 CI 产出，发布在它的 release。
       #
-      # 当前用 **embed-kit-legacy**：那是 gecko-shell 的 legacy-no-gs-jit
-      # 分支的产物，不含框架侧的 JIT attach —— dsh 现在还在用自己的
-      # DSHGecko.m 实现 JIT，两边同时 attach 会互相干扰。
+      # 用 **embed-kit**（gecko-shell 的 main 分支产物）。
       #
-      # 迁移步骤（等 dsh 稳定后）：
-      #   1. dsh 删掉 startObservingGeckoChildProcesses / enableJITForChildPID
-      #   2. bootstrapWithArgc:argv: 里改成 dlsym("gsh_enable_jit") 并调用
-      #      （或者什么都不做 —— main 分支的框架默认就开）
-      #   3. 这里的 tag 改回 embed-kit
-      #   4. 删掉 gecko-shell 的 legacy-no-gs-jit 分支和 embed-kit-legacy release
+      # 迁移已完成：dsh 不再自己做 Gecko 子进程的 JIT attach ——
+      # 框架在 gsh_bootstrap 之后自动接管，而且实现更完善
+      # （pid 去重、探活、失败日志）。之前两边同时 attach 会互相干扰，
+      # 所以那时只能用不含框架 JIT 的 embed-kit-legacy。
+      #
+      # 注意 DSHJIT（App 侧）仍然保留 —— 那是给 **node 内核**开 JIT 的，
+      # 和 Gecko 引擎子进程是两回事。
       # 拿不到就直接失败 —— 没有 Gecko 的包在这个项目里是废品，
       # 之前的做法是打警告继续打，结果产出一个「能装但白屏」的 deb，
       # 装到设备上还要再排查一轮，不如在 CI 就拦住。
       - name: 下载 Gecko 嵌入包
         run: |
           mkdir -p build/embed
-          URL="https://github.com/twoyears666/gecko-shell/releases/download/embed-kit-legacy/embed-kit.zip"
+          URL="https://github.com/twoyears666/gecko-shell/releases/download/embed-kit/embed-kit.zip"
           if ! curl -sSL --retry 3 --fail -o /tmp/embed-kit.zip "$URL"; then
             echo "::error::拿不到 Gecko 嵌入包：$URL"
-            echo "先确认 gecko-shell 的 legacy-no-gs-jit 分支构建成功、"
-            echo "embed-kit-legacy release 里有 embed-kit.zip。"
+            echo "先确认 gecko-shell 的 main 分支构建成功、"
+            echo "embed-kit release 里有 embed-kit.zip。"
             exit 1
           fi
           unzip -q -o /tmp/embed-kit.zip -d build/embed
