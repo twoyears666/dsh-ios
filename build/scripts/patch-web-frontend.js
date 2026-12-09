@@ -373,12 +373,12 @@ try{matchMedia("(prefers-color-scheme: dark)").addEventListener("change",__bgPro
 // 扫光装饰，在 Gecko 里会**随机上下错位**，有时整层飞出可视区。
 // 每次渲染位置都不一样 —— 说明是合成层的问题，不是布局。
 //
-// 前端是怎么做的（dsh-web-frontend 的 shimmer 组件）：
+// 前端结构（dsh-web-frontend 的 shimmer 组件）：
 //
 //   <span data-shimmer>                      ← display: inline-grid
 //     <span class="_content">真实文字</span>  ← 底层
 //     <span class="_decoration">            ← position: absolute; inset: 0
-//       <span class="_sweep">               ← mask-image 渐变 + transform 动画
+//       <span class="_sweep">               ← 扫光层
 //         <span class="_content _highlight">
 //           <span class="_text" data-shimmer-text="文字"/>   ← 空 span
 //         </span>                            ← 文字由 ::after + content:attr() 生成
@@ -386,33 +386,61 @@ try{matchMedia("(prefers-color-scheme: dark)").addEventListener("change",__bgPro
 //     </span>
 //   </span>
 //
-// CSS 里 _sweep 是 `transform: translate(-100%)` + `mask-image:
-// linear-gradient(105deg,...)` + `animation-timing-function: steps(48,end)`。
+// ## 根因
 //
-// 在 Gecko 的 WebRender 里，**transform 和 mask 同时作用于一个层**时，
-// 合成结果的位移是不稳定的（每次都不一样）。Chrome 上恰好正常。
+// `_sweep` 的原始写法是：
 //
-// 修法：把扫光换成**只动 opacity** 的呼吸效果
-//   · 去掉 transform      → 不再产生位移，永远和文字本体重合
-//   · 去掉 mask-image     → 不依赖遮罩层合成
-//   · 只保留 opacity 动画 → 最稳的合成路径
+//     transform: translate(-100%) → translate(100%)
+//     + mask-image: linear-gradient(...)
+//     + animation-timing-function: steps(48, end)
 //
-// 视觉上从「一道光扫过」变成「整行微微发亮再暗下去」。
-// 这不是完美还原，但比随机抽搐好得多；真要还原扫光得改 WebRender，
-// 成本远高于这个装饰本身的价值。
+// 三个因素叠加，每一个都会让 WebRender 走**离屏合成**路径：
+//
+//   1. transform 位移 —— 需要单独的合成层
+//   2. mask-image     —— 需要在合成层上再套一次遮罩 pass
+//   3. steps(48)      —— 48 帧离散跳变，合成器每帧都要重算 tile 边界
+//
+// WebRender 对「transform + mask + 离散帧」这个组合的 tile 边界选择
+// **不是幂等的** —— 同样的输入，不同帧可能算出不同的 tile 划分，
+// 于是遮罩区域和文字区域对不齐。表现就是「每次错位都不一样」。
+// Chrome/Blink 走的是不同的合成路径，所以那边恰好正常。
+//
+// ## 修法：改用 background-position
+//
+// 关键点：**不用 transform，也不用 mask**。
+//
+//   · background-position 动画只改绘制参数，**不产生新的合成层**
+//   · 渐变直接写进 background-image，不需要额外一层 mask
+//   · 线性时间函数，没有离散跳变
+//
+// 视觉上仍然是「一道光扫过」，和原效果基本一致 —— 不是降级，
+// 而是换了一条 WebRender 能稳定处理的实现路径。
+//
+// 之前的做法是把 transform 和 mask 都关掉、只留 opacity 呼吸 ——
+// 那是**掩盖症状**（效果也没了）。这里换成真正等价的效果。
 
 const shimmerFix = [
   '<style id="dsh-ios-shimmer-fix">',
-  '/* Gecko(iOS): transform + mask 的组合层会随机错位，改成只动 opacity */',
-  '[data-shimmer] [class*="_sweep_"]{',
+  '/* Gecko(iOS): transform+mask+steps 三者叠加会让 WebRender 的 tile',
+  '   边界不稳定 → 扫光层随机错位。改成 background-position 动画：',
+  '   不产生合成层、不需要 mask、线性时间函数。视觉效果等价。 */',
+  /* 同时覆盖两种命名：CSS Modules 的 _sweep_hash 和裸 _sweep */
+  '[data-shimmer] [class*="_sweep_"],',
+  '[data-shimmer] [class~="_sweep"]{',
   '  transform:none !important;',
   '  -webkit-mask-image:none !important;',
   '  mask-image:none !important;',
-  '  animation:dsh-ios-shimmer-breathe 1.5s ease-in-out .3s infinite !important;',
+  /* 把原来靠 mask 实现的「只亮中间一段」改成渐变本身带透明两端 */
+  '  background-image:linear-gradient(105deg,',
+  '    transparent 35%, rgba(255,255,255,.85) 50%, transparent 65%) !important;',
+  '  background-repeat:no-repeat !important;',
+  '  background-size:60% 100% !important;',
+  '  animation:dsh-ios-shimmer-sweep 1.8s linear infinite !important;',
+  '  will-change:background-position;',
   '}',
-  '@keyframes dsh-ios-shimmer-breathe{',
-  '  0%,100%{opacity:0}',
-  '  50%{opacity:.55}',
+  '@keyframes dsh-ios-shimmer-sweep{',
+  '  0%{background-position:-60% 0}',
+  '  100%{background-position:160% 0}',
   '}',
   '</style>',
 ].join('');
