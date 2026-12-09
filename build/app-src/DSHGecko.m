@@ -11,6 +11,48 @@
 
 extern char **environ;
 
+static void *gFrameworkHandle = NULL;
+static BOOL gBootstrapped = NO;
+
+typedef void (*DSHBootstrapFn)(int32_t argc, char * _Nullable * _Nullable argv);
+typedef const char *(*DSHVersionFn)(void);
+
+@implementation DSHGecko
+
++ (NSString *)frameworkPath {
+    return [[[NSBundle mainBundle] bundlePath]
+            stringByAppendingPathComponent:@"Frameworks/GeckoShell.framework/GeckoShell"];
+}
+
++ (BOOL)loadFramework {
+    if (gFrameworkHandle != NULL) return YES;
+
+    NSString *path = [self frameworkPath];
+    if (![[NSFileManager defaultManager] fileExistsAtPath:path]) {
+        NSLog(@"[gecko] 没有 GeckoShell.framework（%@）", path);
+        return NO;
+    }
+
+    gFrameworkHandle = dlopen(path.fileSystemRepresentation, RTLD_NOW);
+    if (gFrameworkHandle == NULL) {
+        const char *err = dlerror();
+        NSLog(@"[gecko] dlopen 失败: %s", err ? err : "unknown");
+        return NO;
+    }
+    NSLog(@"[gecko] GeckoShell.framework 已加载");
+    return YES;
+}
+
++ (BOOL)available {
+    if (![self loadFramework]) return NO;
+    // GeckoView.framework 必须也在，否则 Swift 侧的 import 会失败
+    if (NSClassFromString(@"GSHShell") == nil) {
+        NSLog(@"[gecko] 找不到 GSHShell 类（GeckoView 可能没嵌进去）");
+        return NO;
+    }
+    return YES;
+}
+
 + (BOOL)bootstrapWithArgc:(int)argc argv:(char **)argv {
     if (gBootstrapped) return YES;
     if (![self loadFramework]) return NO;
