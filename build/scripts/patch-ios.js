@@ -437,6 +437,40 @@ PATCHES.push({
   check: 'cjs',
 });
 
+// ---------------------------------------------------------------- 2.4 外部应用列表（ios 平台）
+//
+// **这条是「没有桌面，无法用外部程序打开」的根因。**
+//
+// dsh-host-open-in-app 里有个硬编码白名单：
+//
+//     function specFor(app, platform) {
+//       return platform === "darwin" || platform === "win32"
+//           || platform === "linux" ? app.platforms[platform] : void 0;
+//     }
+//
+// 设备上 process.platform === **"ios"**（不是 darwin），所以这里直接
+// 返回 undefined → 整个「在外部应用中打开」列表**为空** → agent 报
+// 「没有桌面，无法使用外部程序打开文件或文件夹」。
+//
+// 修法：把 ios 当 darwin 处理。
+//
+// 为什么安全：列表是**逐个验证存在性**的（resolveWithRegistry 里
+// locate() 找不到可执行文件就返回 null，条目被跳过）。所以 Cursor /
+// VS Code 那些 macOS 专属条目在 iOS 上会自动被过滤掉，只留下
+// 真正存在的（Filza 的 uiopen）。
+PATCHES.push({
+  name: '外部应用列表支持 ios 平台',
+  file: '@deepseek-ai/dsh-host-open-in-app/lib/index.js',
+  old: '\treturn platform === "darwin" || platform === "win32" || platform === "linux" ? app.platforms[platform] : void 0;',
+  new: `\t// dsh-iOS: 设备上 platform 是 "ios"，原白名单直接返回 undefined
+\t// → 外部应用列表为空（agent 会报「没有桌面」）。把 ios 当 darwin 处理。
+\t// 条目本身仍逐个验证存在性，不存在的（Cursor/VSCode 等）会被过滤。
+\tconst p = platform === "ios" ? "darwin" : platform;
+\treturn p === "darwin" || p === "win32" || p === "linux" ? app.platforms[p] : void 0;`,
+  marker: 'dsh-iOS: 外部应用列表支持 ios',
+  check: 'cjs',
+});
+
 // ---------------------------------------------------------------- 2.5 Finder → Filza
 //
 // iOS 上没有 Finder：/System/Library/CoreServices/Finder.app 不存在，

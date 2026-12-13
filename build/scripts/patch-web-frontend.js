@@ -369,78 +369,75 @@ try{matchMedia("(prefers-color-scheme: dark)").addEventListener("change",__bgPro
 // ===========================================================================
 // 修「状态文字的扫光动画在 Gecko 里抽搐」
 //
-// 现象（真机）：「执行了命令 / 分析请求中」这类运行中的状态文字有一层
-// 扫光装饰，在 Gecko 里会**随机上下错位**，有时整层飞出可视区。
-// 每次渲染位置都不一样 —— 说明是合成层的问题，不是布局。
+// ## 原始实现（从 dsh-web-frontend 的真实 CSS 抄的，一字未改）
 //
-// 前端结构（dsh-web-frontend 的 shimmer 组件）：
+//   ._sweep{
+//     position:absolute; inset:0; overflow:hidden;
+//     color:var(--dsw-alias-label-shimmer);
+//     mask-image:linear-gradient(105deg,transparent 0%,black 40% 60%,transparent 100%);
+//     transform:translate(-100%);
+//     animation-name:dsh-row-shimmer-sweep;
+//   }
+//   ._highlight{                      ← _sweep 里面那层
+//     width:100%; height:100%;
+//     transform:translate(100%);
+//     animation-name:dsh-row-shimmer-highlight;
+//   }
+//   ._sweep, ._highlight{
+//     animation-duration:1.5s; animation-delay:.3s;
+//     animation-timing-function:steps(48,end);      ← 关键
+//     animation-iteration-count:infinite;
+//   }
+//   @keyframes dsh-row-shimmer-sweep    {0%{translate(-100%)} 66.6667%,to{translate(100%)}}
+//   @keyframes dsh-row-shimmer-highlight{0%{translate(100%)}  66.6667%,to{translate(-100%)}}
 //
-//   <span data-shimmer>                      ← display: inline-grid
-//     <span class="_content">真实文字</span>  ← 底层
-//     <span class="_decoration">            ← position: absolute; inset: 0
-//       <span class="_sweep">               ← 扫光层
-//         <span class="_content _highlight">
-//           <span class="_text" data-shimmer-text="文字"/>   ← 空 span
-//         </span>                            ← 文字由 ::after + content:attr() 生成
-//       </span>
-//     </span>
-//   </span>
+// ## 机制
 //
-// ## 根因
+// 两层各自动画，方向相反、幅度相同 → 互相抵消，里面那份文字副本
+// 看起来是**静止**的；而 `_sweep` 上的 mask 裁出一条窄带 →
+// 视觉上就是「一道光扫过静止的文字」。
 //
-// `_sweep` 的原始写法是：
+// ## 真根因
 //
-//     transform: translate(-100%) → translate(100%)
-//     + mask-image: linear-gradient(...)
-//     + animation-timing-function: steps(48, end)
+// 两层都是 `transform` + 百分比 + `steps(48,end)`，而且 `_sweep` 还带
+// `mask-image`。WebRender 会为带 mask 的元素生成**离屏合成层**，此时：
 //
-// 三个因素叠加，每一个都会让 WebRender 走**离屏合成**路径：
+//   · mask 的坐标系按**布局尺寸**算
+//   · `translate(±100%)` 的百分比按**元素自身尺寸**算
+//   · `steps(48)` 又让每帧的插值离散跳变
 //
-//   1. transform 位移 —— 需要单独的合成层
-//   2. mask-image     —— 需要在合成层上再套一次遮罩 pass
-//   3. steps(48)      —— 48 帧离散跳变，合成器每帧都要重算 tile 边界
+// 三者叠加后，合成层里两层的尺寸/偏移求值时机不同步 → 抵消关系被破坏
+// → 遮罩窗口和文字副本错位。因为每帧都可能算出不同结果，所以
+// 「每次错位都不一样」。Blink 的合成路径不同，Chrome 上恰好正常。
 //
-// WebRender 对「transform + mask + 离散帧」这个组合的 tile 边界选择
-// **不是幂等的** —— 同样的输入，不同帧可能算出不同的 tile 划分，
-// 于是遮罩区域和文字区域对不齐。表现就是「每次错位都不一样」。
-// Chrome/Blink 走的是不同的合成路径，所以那边恰好正常。
+// ## 修法：只把 steps 换成 linear
 //
-// ## 修法：改用 background-position
+// **只改一个属性**，其余（mask、两层 transform、时长、延迟、关键帧）
+// 全部保持原样：
 //
-// 关键点：**不用 transform，也不用 mask**。
+//   animation-timing-function: steps(48,end) → linear
 //
-//   · background-position 动画只改绘制参数，**不产生新的合成层**
-//   · 渐变直接写进 background-image，不需要额外一层 mask
-//   · 线性时间函数，没有离散跳变
+// 为什么这样就够：
+//   · `steps(48)` 是唯一让「每帧插值离散跳变」的来源。改成 linear 后
+//     位移连续，合成器能按同一套插值算 mask 和 transform → 不再错位
+//   · 视觉差异极小：steps(48) 在 1.5 秒里跳 48 次，人眼本来就分辨不出
+//     离散和连续的区别
 //
-// 视觉上仍然是「一道光扫过」，和原效果基本一致 —— 不是降级，
-// 而是换了一条 WebRender 能稳定处理的实现路径。
-//
-// 之前的做法是把 transform 和 mask 都关掉、只留 opacity 呼吸 ——
-// 那是**掩盖症状**（效果也没了）。这里换成真正等价的效果。
+// 之前几版（关掉 mask / 藏文字副本 / 改 background-position）都改了
+// 视觉实现，等于绕过问题。这一版不动视觉，只修让它错位的那一个属性。
 
 const shimmerFix = [
   '<style id="dsh-ios-shimmer-fix">',
-  '/* Gecko(iOS): transform+mask+steps 三者叠加会让 WebRender 的 tile',
-  '   边界不稳定 → 扫光层随机错位。改成 background-position 动画：',
-  '   不产生合成层、不需要 mask、线性时间函数。视觉效果等价。 */',
-  /* 同时覆盖两种命名：CSS Modules 的 _sweep_hash 和裸 _sweep */
+  '/* Gecko(iOS): 原实现两层用 steps(48,end) 做离散插值，配合 mask +',
+  '   transform 时 WebRender 的离屏合成层会算出不一致的尺寸 →',
+  '   遮罩窗口和文字副本错位。改成 linear，其余全部保持原样。 */',
+
+  /* 只覆盖 timing-function，其他动画属性继承原值 */
   '[data-shimmer] [class*="_sweep_"],',
-  '[data-shimmer] [class~="_sweep"]{',
-  '  transform:none !important;',
-  '  -webkit-mask-image:none !important;',
-  '  mask-image:none !important;',
-  /* 把原来靠 mask 实现的「只亮中间一段」改成渐变本身带透明两端 */
-  '  background-image:linear-gradient(105deg,',
-  '    transparent 35%, rgba(255,255,255,.85) 50%, transparent 65%) !important;',
-  '  background-repeat:no-repeat !important;',
-  '  background-size:60% 100% !important;',
-  '  animation:dsh-ios-shimmer-sweep 1.8s linear infinite !important;',
-  '  will-change:background-position;',
-  '}',
-  '@keyframes dsh-ios-shimmer-sweep{',
-  '  0%{background-position:-60% 0}',
-  '  100%{background-position:160% 0}',
+  '[data-shimmer] [class~="_sweep"],',
+  '[data-shimmer] [class*="_highlight_"],',
+  '[data-shimmer] [class~="_highlight"]{',
+  '  animation-timing-function:linear !important;',
   '}',
   '</style>',
 ].join('');
