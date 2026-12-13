@@ -219,6 +219,13 @@ static NSInteger DSHProbeStatus(void) {
            selector:@selector(keyboardWillHide:)
                name:UIKeyboardWillHideNotification
              object:nil];
+    // 兜底：某些情况下（网页里的输入框失去焦点时由引擎内部收起键盘）
+    // 只收到 DidHide 而收不到 WillHide，导致 _keyboardInset 一直是旧值
+    // → 键盘已经降下去了，底部那条黑边却还在。这里再挂一个 DidHide。
+    [nc addObserver:self
+           selector:@selector(keyboardDidHide:)
+               name:UIKeyboardDidHideNotification
+             object:nil];
 
     // 每 0.5 秒同步一次网页背景色（跨进程只能轮询，见 syncPageBackground）
     _bgTimer = [NSTimer scheduledTimerWithTimeInterval:0.5
@@ -299,10 +306,25 @@ static NSInteger DSHProbeStatus(void) {
     [self animateLayoutWithInfo:info];
 }
 
-/// 键盘收起。
+/// 键盘收起（系统通知）。
 - (void)keyboardWillHide:(NSNotification *)note {
     _keyboardInset = 0;
     [self animateLayoutWithInfo:note.userInfo];
+}
+
+/// 键盘收起兜底。
+///
+/// 为什么需要：用户按 Enter 发送消息时，键盘是由网页里的输入框失焦
+/// 触发的，有些路径只会发 DidHide 不发 WillHide。之前只监听 WillHide，
+/// 于是 _keyboardInset 停在旧值 —— 表现就是「键盘降下去了，底部那条
+/// 黑边还在」。
+///
+/// 这里不做动画、直接归零并立刻重排：如果 WillHide 已经处理过，
+/// 这次是空操作；如果没处理过，这就是最后一道保险。
+- (void)keyboardDidHide:(NSNotification *)note {
+    if (_keyboardInset == 0) return;
+    _keyboardInset = 0;
+    [self applyContentFrame];
 }
 
 /// 用系统给的时长和曲线做动画，视觉上和键盘同步。

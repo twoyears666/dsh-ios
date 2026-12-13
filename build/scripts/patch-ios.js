@@ -497,7 +497,7 @@ PATCHES.push({
 \t\t// dsh-iOS: iOS 上没有 Finder，改用 Filza。
 \t\t// uiopen 由 uikittools 提供（deb 硬依赖），{path} 由 launchArgs 替换。
 \t\tid: "filza",
-\t\tplatforms: { darwin: spec(cli("uiopen", "filza://view{path}")) }
+\t\t//\n\t\t// 两个 locator 按顺序试：\n\t\t//   1. cli("uiopen") —— 走 PATH 解析\n\t\t//   2. file([...])   —— 绝对路径兜底\n\t\t// 内核 PATH 里有 /var/jb/usr/bin，正常第 1 个就够；第 2 个是\n\t\t// 防止 PATH 解析失败导致整个条目被跳过（表现：列表里没有 Filza）。\n\t\tplatforms: { darwin: spec(\n\t\t\tcli("uiopen", "filza://view{path}"),\n\t\t\tfile(["/var/jb/usr/bin/uiopen", "/var/jb/basebin/uiopen"],\n\t\t\t     "filza://view{path}")\n\t\t) }
 \t},`,
   marker: 'dsh-iOS: iOS 上没有 Finder，改用 Filza',
   check: 'cjs',
