@@ -467,7 +467,7 @@ PATCHES.push({
 \t// 条目本身仍逐个验证存在性，不存在的（Cursor/VSCode 等）会被过滤。
 \tconst p = platform === "ios" ? "darwin" : platform;
 \treturn p === "darwin" || p === "win32" || p === "linux" ? app.platforms[p] : void 0;`,
-  marker: 'dsh-iOS: 外部应用列表支持 ios',
+  marker: 'dsh-iOS: 设备上 platform 是',
   check: 'cjs',
 });
 
