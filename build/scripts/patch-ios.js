@@ -463,10 +463,20 @@ PATCHES.push({
   file: '@deepseek-ai/dsh-host-open-in-app/lib/index.js',
   old: '\treturn platform === "darwin" || platform === "win32" || platform === "linux" ? app.platforms[platform] : void 0;',
   new: `\t// dsh-iOS: 设备上 platform 是 "ios"，原白名单直接返回 undefined
-\t// → 外部应用列表为空（agent 会报「没有桌面」）。把 ios 当 darwin 处理。
-\t// 条目本身仍逐个验证存在性，不存在的（Cursor/VSCode 等）会被过滤。
-\tconst p = platform === "ios" ? "darwin" : platform;
-\treturn p === "darwin" || p === "win32" || p === "linux" ? app.platforms[p] : void 0;`,
+\t// → 外部应用列表为空（agent 会报「没有桌面」）。
+\t//
+\t// ⚠ 不能简单地把 ios 当 darwin。catalog 里有 8 个 darwin 条目
+\t// （cursor / vscode / windsurf / zed / sublimetext / sublimemerge /
+\t// ghostty / kitty）用的是 cli locator，而 resolveExecutable 在
+\t// PATH 里找不到时会**抛异常**；resolveWithRegistry 没有 try/catch，
+\t// 一抛就把整个列表的 Promise.all 带崩 —— 结果还是「一个都没有」。
+\t//
+\t// 所以 iOS 上只放行 Filza 这一条：它用 file locator（isFile 内部
+\t// catch 异常返回 false），找不到只是跳过，不会抛。
+\tif (platform === "ios") {
+\t\treturn app.id === "filza" ? app.platforms.darwin : void 0;
+\t}
+\treturn platform === "darwin" || platform === "win32" || platform === "linux" ? app.platforms[platform] : void 0;`,
   marker: 'dsh-iOS: 设备上 platform 是',
   check: 'cjs',
 });
@@ -497,7 +507,7 @@ PATCHES.push({
 \t\t// dsh-iOS: iOS 上没有 Finder，改用 Filza。
 \t\t// uiopen 由 uikittools 提供（deb 硬依赖），{path} 由 launchArgs 替换。
 \t\tid: "filza",
-\t\t//\n\t\t// 两个 locator 按顺序试：\n\t\t//   1. cli("uiopen") —— 走 PATH 解析\n\t\t//   2. file([...])   —— 绝对路径兜底\n\t\t// 内核 PATH 里有 /var/jb/usr/bin，正常第 1 个就够；第 2 个是\n\t\t// 防止 PATH 解析失败导致整个条目被跳过（表现：列表里没有 Filza）。\n\t\tplatforms: { darwin: spec(\n\t\t\tcli("uiopen", "filza://view{path}"),\n\t\t\tfile(["/var/jb/usr/bin/uiopen", "/var/jb/basebin/uiopen"],\n\t\t\t     "filza://view{path}")\n\t\t) }
+\t\t//\n\t\t// ⚠ locator 顺序很重要：**绝对路径放第一位**。\n\t\t//\n\t\t// resolveWithRegistry 是「按顺序试，第一个非 null 就用」，\n\t\t// 但它**没有 try/catch** —— 而 cli locator 里的\n\t\t// resolveExecutable 在 PATH 里找不到时会**抛异常**，\n\t\t// 一抛就把整个列表的 Promise.all 带崩（表现：一个应用都没有，\n\t\t// agent 报「没有桌面」）。\n\t\t//\n\t\t// file locator 用 isFile() 判断，内部 catch 掉异常返回 false，\n\t\t// 找不到只是跳过、不会抛。所以它必须排第一。\n\t\tplatforms: { darwin: spec(\n\t\t\tfile(["/var/jb/usr/bin/uiopen", "/var/jb/basebin/uiopen"],\n\t\t\t     "filza://view{path}"),\n\t\t\tcli("uiopen", "filza://view{path}")\n\t\t) }
 \t},`,
   marker: 'dsh-iOS: iOS 上没有 Finder，改用 Filza',
   check: 'cjs',
